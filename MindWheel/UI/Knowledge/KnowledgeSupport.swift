@@ -182,24 +182,35 @@ struct TagEditor: View {
     }
 }
 
-/// An entry's Markdown, as the Android app shows it: headings bold, bullets, code in mono, inline bold and links.
+/// Markdown as the Android app shows it: headings bold, bullets, inline bold and links. Code blocks and tables sit in
+/// boxes as tall as their wrapped text, and each list, table and code block has a button that copies it as simple text.
 struct MarkdownText: View {
     let text: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(Array(MarkdownLine.lines(text).enumerated()), id: \.offset) { _, l in
-                switch l.kind {
-                case .heading: Text(inline(l.text)).font(.headline).padding(.top, 4)
-                case .bullet:
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(l.text.first?.isNumber == true || l.text.hasPrefix("☐") || l.text.hasPrefix("☑") ? "" : "•")
-                        Text(inline(l.text))
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(MarkdownChunks.parse(text).enumerated()), id: \.offset) { _, chunk in
+                switch chunk {
+                case .lines(let lines):
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in line(l) }
                     }
-                    .padding(.leading, CGFloat(l.indent) * 14)
-                case .code: Text(l.text).font(.footnote.monospaced())
-                case .blank: Spacer().frame(height: 4)
-                case .text: Text(inline(l.text))
+                case .list(let items):
+                    HStack(alignment: .top, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(items.enumerated()), id: \.offset) { _, item in listItem(item) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        CopyTextButton(text: PlainCopy.of(chunk) ?? "", what: "list")
+                    }
+                case .table(let header, let rows):
+                    HStack(alignment: .top, spacing: 6) {
+                        MarkdownTable(header: header, rows: rows)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        CopyTextButton(text: PlainCopy.of(chunk) ?? "", what: "table")
+                    }
+                case .code(let language, let code):
+                    CodeBlock(language: language, code: code)
                 }
             }
         }
@@ -208,7 +219,35 @@ struct MarkdownText: View {
         .textSelection(.enabled)
     }
 
-    private func inline(_ s: String) -> AttributedString {
+    @ViewBuilder
+    private func line(_ l: MarkdownLine) -> some View {
+        switch l.kind {
+        case .heading: Text(Self.inline(l.text)).font(.headline).padding(.top, 4)
+        case .bullet:
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(l.text.first?.isNumber == true || l.text.hasPrefix("☐") || l.text.hasPrefix("☑") ? "" : "•")
+                Text(Self.inline(l.text))
+            }
+            .padding(.leading, CGFloat(l.indent) * 14)
+        case .code: Text(l.text).font(.footnote.monospaced())
+        case .blank: Spacer().frame(height: 4)
+        case .text: Text(Self.inline(l.text))
+        }
+    }
+
+    private func listItem(_ item: MarkdownListItem) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let checked = item.checked {
+                Text(checked ? "☑" : "☐")
+            } else {
+                Text(verbatim: item.ordered ? item.marker : "•").monospacedDigit()
+            }
+            Text(Self.inline(item.text)).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, CGFloat(item.indent) * 14)
+    }
+
+    static func inline(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 }

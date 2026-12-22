@@ -61,7 +61,16 @@ CHATS = {
            {"role": "assistant", "text": "The crash is the receipt reading the order before it is stored:\n\n"
                                          "```text\nFatal error: Unexpectedly found nil while unwrapping an Optional value in ReceiptView.swift:41\n```\n\n"
                                          "Make the receipt wait for the order:\n\n"
-                                         "```swift\nguard let order = store.order(id: orderId) else { return ProgressView(\"Loading the receipt…\") }\n```"}],
+                                         "```swift\nguard let order = store.order(id: orderId) else { return ProgressView(\"Loading the receipt…\") }\n```"},
+           {"role": "user", "text": "What changes, and which error codes?"},
+           {"role": "assistant", "text": "**Change from Error to Warning**\n\n"
+                                         "1. **Door** must be `open` before the receipt is drawn\n"
+                                         "2. See [the checkout guide](https://example.com/guide) for the order states\n"
+                                         "   - a _nested_ point about `ReceiptView`\n"
+                                         "- [x] crash reproduced\n- [ ] fix reviewed\n\n"
+                                         "| Code | Text | What the user sees |\n|---|---|---|\n"
+                                         "| 12 | **Not enough** paper | The receipt waits with a spinner until the order is stored |\n"
+                                         "| 13 | Order missing | An error with a retry button |"}],
     "a1": [{"role": "user", "text": "What did we decide about login?"},
            {"role": "assistant", "text": "On 12 Nov you decided to keep passwordless login and add passkeys in Q1."}],
 }
