@@ -68,6 +68,7 @@ public enum CachePolicy {
     public static let neutral: Set<String> = [
         "state", "hello", "ping", "preview.get", "test.log", "folders.list", "skill.get", "push.register", "voice.config", "voice.start",
         "voice.say", "voice.end", "voice.interrupt", "voice.test", "skill.draft", "network.suggest", "app.update.check",
+        "factory.requests",
     ]
 
     public static func cached(_ k: CacheKey) -> Bool {

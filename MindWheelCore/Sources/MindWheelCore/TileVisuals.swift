@@ -68,7 +68,10 @@ public struct StatsSummary: Equatable, Sendable {
     public static let feature = "stats"
     public static let method = "stats.summary"
 
-    public static func params(days: Int) -> JSONObject { jsonOf(("days", min(max(days, 1), StatsRange.most))) }
+    /// `scope`: count only what it shows (a Mac from before 2026-12-23 counts every scope).
+    public static func params(days: Int, scope: String? = nil) -> JSONObject {
+        jsonOf(("days", min(max(days, 1), StatsRange.most)), ("scope", scope))
+    }
 
     public static func parse(_ o: JSONObject) -> StatsSummary {
         let days = o.objects("days").compactMap { d -> StatsDay? in

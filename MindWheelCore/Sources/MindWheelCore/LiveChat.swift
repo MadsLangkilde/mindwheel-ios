@@ -40,6 +40,16 @@ public final class LiveChat: DeviceEvents {
     public private(set) var draft = ""
     /// What the phone is saying right now.
     public private(set) var speakingText: String?
+    /// When it began saying `speakingText`, and how far in it is when the phone's voice says (the end of the last word).
+    public private(set) var speakingSince: Date?
+    public private(set) var spokenTo: Int?
+    /// What was said out loud so far, both ways, the newest last.
+    public private(set) var lines: [LiveLine] = []
+    /// How fast the phone speaks (1 = normal).
+    public private(set) var speechRate: Double = 1
+    /// What the phone's voice has to say, in order; the first is being said.
+    @ObservationIgnored private var saying: [(id: String, text: String)] = []
+    @ObservationIgnored private var lineKey = 0
     /// How many turns were sent here: each one moves from the voice overlay into the chat.
     public private(set) var sentTurns = 0
 
@@ -157,6 +167,10 @@ public final class LiveChat: DeviceEvents {
         pauseStarted = nil
         level = 0
         speakingText = nil
+        speakingSince = nil
+        spokenTo = nil
+        saying = []
+        lines = []
     }
 
     /// The new-session screen opened the session it made.
@@ -227,9 +241,60 @@ public final class LiveChat: DeviceEvents {
     }
 
     public func utteranceDone(_ id: String) {
+        said(id)
         machine.utteranceDone(id)
         if machine.queued == 0 { speakingText = nil }
         sync()
+    }
+
+    public func spokenTo(_ id: String, end: Int) {
+        guard saying.first?.id == id else { return }
+        if end == 0 {
+            speakingSince = Date()
+            spokenTo = nil
+        } else {
+            spokenTo = end
+        }
+    }
+
+    /// Everything up to `id` has been said: it joins the transcript, and the next starts.
+    private func said(_ id: String) {
+        guard let at = saying.firstIndex(where: { $0.id == id }) else { return }
+        let done = saying[...at].map(\.text)
+        saying.removeFirst(at + 1)
+        for t in done {
+            lineKey += 1
+            lines = LiveTranscript.add(lines, user: false, t, key: lineKey)
+        }
+        if let next = saying.first {
+            speakingText = next.text
+            speakingSince = Date()
+        }
+        spokenTo = nil
+    }
+
+    fileprivate func queueSaying(_ text: String, id: String) {
+        saying.append((id, text))
+        if saying.count == 1 {
+            speakingText = text
+            speakingSince = Date()
+            spokenTo = nil
+        }
+    }
+
+    /// The phone stopped speaking before the end: what was heard of the sentence stays, the rest wasn't said.
+    fileprivate func cutSaying() {
+        guard let first = saying.first else { speakingText = nil; return }
+        saying = []
+        let heard = speakingSince.map { since in
+            SpokenReveal.byTime(first.text, elapsedMs: Date().timeIntervalSince(since) * 1000,
+                                charsPerSecond: SpokenReveal.phoneCharsPerSecond(speechRate), rangeEnd: spokenTo)
+        } ?? ""
+        lineKey += 1
+        lines = LiveTranscript.add(lines, user: false, !heard.isEmpty && heard.count < first.text.count ? heard + "…" : heard, key: lineKey)
+        speakingText = nil
+        speakingSince = nil
+        spokenTo = nil
     }
     public func listeningReady(_ ready: Bool) { if micReady != ready { micReady = ready } }
     public func inputLevel(_ level: Double) { self.level = level }
@@ -256,6 +321,8 @@ public final class LiveChat: DeviceEvents {
         draft = ""
         working = false
         notice = nil
+        saying = []
+        lines = []
         active = true
         phase = .listening
         Task {
@@ -267,6 +334,7 @@ public final class LiveChat: DeviceEvents {
             machine.pauseMs = turnPauseMs()
             pauseLength = machine.pauseMs
             device.configure(rate: config.rate, locale: locale, voiceHint: config.voice)
+            speechRate = config.rate
             do {
                 try device.begin()
             } catch {
@@ -326,6 +394,8 @@ public final class LiveChat: DeviceEvents {
     /// Sends what was said, one at a time, so more said while a new session is being made goes to that session. In a
     /// session it shows at once, before it goes.
     fileprivate func send(_ text: String) {
+        lineKey += 1
+        lines = LiveTranscript.add(lines, user: true, text, key: lineKey)
         sentTurns += 1
         inFlight += 1
         awaitingAnswer = true
@@ -485,8 +555,8 @@ public final class LiveChat: DeviceEvents {
         func startListening() { owner.keylessDevice.startDictating() }
         func stopListening() { owner.keylessDevice.stopListening() }
         func restartListening() { owner.restartListening() }
-        func speak(_ text: String, id: String) { owner.speakingText = text; owner.keylessDevice.speak(text, id: id) }
-        func stopSpeaking() { owner.speakingText = nil; owner.keylessDevice.stopSpeaking() }
+        func speak(_ text: String, id: String) { owner.queueSaying(text, id: id); owner.keylessDevice.speak(text, id: id) }
+        func stopSpeaking() { owner.keylessDevice.stopSpeaking(); owner.cutSaying() }
         func startBargeInWatch(strict: Bool) { owner.keylessDevice.startBargeInWatch(strict: strict) }
         func stopBargeInWatch() { owner.keylessDevice.stopBargeInWatch() }
         func send(_ text: String) { owner.send(text) }

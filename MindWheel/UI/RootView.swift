@@ -39,6 +39,17 @@ final class Navigator {
     @ObservationIgnored let gate = LeaveGate()
     /// The navigator on screen, for the swipe back.
     static weak var shown: Navigator?
+    /// The sessions menu is open over the screens.
+    private(set) var sessionsOpen = false
+    /// The offline overlay is up.
+    @ObservationIgnored var offline = false
+
+    /// Something over the screens takes back (the offline overlay, the sessions menu): the screens' swipe back waits.
+    var backBlocked: Bool { sessionsOpen || offline }
+
+    func openSessions() { sessionsOpen = true }
+
+    func closeSessions() { sessionsOpen = false }
 
     init(mode: Mode) { state = NavState(mode: mode) }
 
@@ -97,7 +108,8 @@ final class Navigator {
 /// The paired app: Plan and Build as two apps in one. Each mode has its own tabs (Home, three places, More), its own
 /// Home and its own accent; Plan | Build at the top of every tab's root switches the whole app around. Both modes stay
 /// built once seen, the one not shown hidden, so switching only cross-fades: no screen is built again and nothing is
-/// fetched again (a hidden mode catches up on the Mac's events once it shows).
+/// fetched again (a hidden mode catches up on the Mac's events once it shows). Over the screens: the sessions menu from
+/// the left, the snackbars from the bottom, and the offline overlay over everything.
 struct MainView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -132,12 +144,30 @@ struct MainView: View {
             }
             .blur(radius: app.overlay.shown ? 5 : 0)
             .animation(.easeInOut(duration: 0.3), value: app.overlay.shown)
+            SessionsMenu(mode: mode).zIndex(1.5)
+            SnackbarHost(go: { r in
+                navigator.closeSessions()
+                navigator.go(r)
+            })
+            .padding(.bottom, keyboard.shown ? 8 : GlassTabBar.space + 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .zIndex(1.6)
             ConnectionOverlay().zIndex(2)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            width = $0
+            if $0 > 0, app.windowWidth != $0 { app.windowWidth = $0 }
+        }
         .environment(\.screenWidth, width)
         .sheet(isPresented: Binding(get: { app.showingMacPicker }, set: { app.showingMacPicker = $0 })) {
-            NavigationStack { MacChooser() }.tint(Brand.accent(mode))
+            NavigationStack {
+                MacChooser(openGuest: { l in
+                    let st = app.guests.connection(id: l.id)?.state
+                    if st == nil || st == .idle { app.guests.connect(l) }
+                    app.pendingRoute = .guestMindWheel(id: l.id)
+                })
+            }
+            .tint(Brand.accent(mode))
         }
         .fullScreenCover(isPresented: Binding(get: { app.updates.screenShown }, set: { if !$0 { app.updates.close() } })) {
             UpdateProgressView().environment(app).tint(Brand.accent(mode))
@@ -150,6 +180,7 @@ struct MainView: View {
         }
         .sensoryFeedback(.selection, trigger: mode)
         .modifier(EndLiveWhenLeft(state: navigator.state))
+        .modifier(DropGoneSessions(navigator: navigator))
         .onChange(of: navigator.state.mode) { _, m in
             built.insert(m)
             if app.mode != m { app.setMode(m) }
@@ -157,7 +188,11 @@ struct MainView: View {
         .onChange(of: navigator.state.tab) { _, t in if t != NavState.home { app.homeEditing = false } }
         .onChange(of: app.mode) { _, m in if navigator.state.mode != m { navigator.state.switchMode(m) } }
         .onChange(of: bar.map(\.id)) { _, ids in navigator.state.keep(ids, in: mode) }
-        .onChange(of: app.connection.active?.fingerprint) { _, _ in navigator.state.restart() }
+        .onChange(of: app.connection.active?.fingerprint) { _, _ in
+            navigator.closeSessions()
+            navigator.state.restart()
+        }
+        .onChange(of: app.overlay.shown, initial: true) { _, shown in navigator.offline = shown }
         .onChange(of: app.connection.lastHello?.instance?.id) { old, new in
             guard let old, let new, old != new else { return }
             let onInstances = navigator.state.top == .instances
@@ -199,7 +234,8 @@ struct MainView: View {
         .environment(\.tabBarSpace, keyboard.shown ? 0 : GlassTabBar.space)
         .overlay(alignment: .bottom) {
             if !keyboard.shown {
-                GlassTabBar(places: bar, selected: current, badges: badges, accent: Brand.accent(m)) { id in
+                GlassTabBar(places: bar, selected: current, badges: badges, accent: Brand.accent(m),
+                            edit: { if m == mode { navigator.go(.customise) } }) { id in
                     if m == mode { select(id, in: bar) }
                 }
                 .transition(.opacity)
@@ -221,6 +257,7 @@ struct MainView: View {
     private func openPending(_ r: Route?) {
         guard let r else { return }
         app.pendingRoute = nil
+        navigator.closeSessions()
         let bars = Dictionary(uniqueKeysWithValues: Mode.allCases.map { ($0, app.bar($0).map(\.id)) })
         let t = DeepLink.target(r, current: mode, bars: bars)
         let place = app.bar(t.mode).first { $0.id == t.tab } ?? .phone(.more)
@@ -239,8 +276,8 @@ struct MainView: View {
     }
 }
 
-/// One screen, with what every screen has: on a tab's root Plan | Build and the mic, deeper a back button; then under
-/// the top bar the connection and a usage limit when they need saying, and messages.
+/// One screen, with what every screen has: on a tab's root the sessions menu's button, the Mac, Plan | Build and the
+/// mic; deeper, a back button in the sessions button's place.
 struct RouteView: View {
     @Environment(AppModel.self) private var app
     @Environment(Navigator.self) private var navigator
@@ -261,25 +298,13 @@ struct RouteView: View {
             .background(ModeBackdrop(mode: mode))
             .fadingEdges()
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: tabBarSpace).allowsHitTesting(false) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    ConnectionBanner()
-                    LimitBanner()
-                    NoticeBar(go: go)
-                }
-            }
             .navigationBarBackButtonHidden(true)
             .modifier(RootBar(isRoot: isRoot))
             .toolbar {
                 if isRoot {
+                    ToolbarItem(placement: .topBarLeading) { SessionsMenuButton(mode: mode, open: navigator.openSessions) }
                     ToolbarItem(placement: .topBarLeading) { MacChip() }
                     ToolbarItem(placement: .principal) { ModeSwitch() }
-                    if tab == PhoneTab.sessions.rawValue {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button { go(.newSession(space: mode.rawValue, ask: false)) } label: { Image(icon: "plus") }
-                                .accessibilityLabel("New \(mode.title) session")
-                        }
-                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             app.askHandoff = .voice
@@ -325,6 +350,26 @@ private struct EndLiveWhenLeft: ViewModifier {
     }
 }
 
+/// A session the Mac no longer has leaves every back stack, so coming back to a tab never lands on it; the one the
+/// user is looking at stays until they leave it, saying it is gone (`NavState.dropSessions`).
+private struct DropGoneSessions: ViewModifier {
+    let navigator: Navigator
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: SessionArchive.shared.gone) { _, _ in sweep() }
+            .onChange(of: navigator.state) { _, _ in sweep() }
+    }
+
+    private func sweep() {
+        let gone = SessionArchive.shared.gone
+        guard !gone.isEmpty else { return }
+        var next = navigator.state
+        next.dropSessions(gone)
+        if next != navigator.state { navigator.state = next }
+    }
+}
+
 private struct ScreenWidthKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
@@ -367,34 +412,6 @@ extension EnvironmentValues {
     }
 }
 
-/// While a usage limit is reached: a quiet slate banner with an hourglass, on every screen, until it is lifted.
-struct LimitBanner: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        if let u = app.usage, u.limited {
-            let b = u.banner() ?? (heading: "\(u.brain)'s limit is reached", text: "")
-            HStack(alignment: .top, spacing: 10) {
-                Image(icon: "hourglass").foregroundStyle(Brand.waiting)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(b.heading).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    if !b.text.isEmpty { Text(b.text).font(.subheadline) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(Brand.onWaitingContainer)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Brand.waitingContainer, in: RoundedRectangle(cornerRadius: 12))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
-        }
-    }
-}
-
 /// A usage limit in a line, in slate with an hourglass: where it stopped a session, or why the message box waits.
 struct LimitLine: View {
     let text: String
@@ -413,7 +430,8 @@ struct LimitLine: View {
 }
 
 /// Swipe back keeps working with the system back button hidden for the navigation button. In the app's own stack (not
-/// in a sheet) it asks the screen on top first, as back does.
+/// in a sheet) it asks the screen on top first, as back does, and waits while the offline overlay or the sessions menu
+/// is over the screens.
 extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     override open func viewDidLoad() {
         super.viewDidLoad()
@@ -422,6 +440,8 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard viewControllers.count > 1 else { return false }
-        return presentingViewController != nil || Navigator.shown?.swipeBackMayStart() != false
+        if presentingViewController != nil { return true }
+        guard let n = Navigator.shown else { return true }
+        return !n.backBlocked && n.swipeBackMayStart()
     }
 }

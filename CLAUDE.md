@@ -24,7 +24,10 @@ the Android app. The Mac is the server; the contract is `docs/remote-api.md` in 
 - No API keys or signing credentials on the phone; the device token lives in the Keychain only.
 - Nothing is cut off or squeezed at any width (check ~350 pt). Chip and button rows wrap whole (`FlowLayout`,
   `ButtonRow`), never scroll sideways. Lists and empty states are top-aligned (`ListEmptyState`).
-- Nothing of ours floats over content: messages go in `NoticeBar` (in the layout), never toasts.
+- Messages about what happened (errors, results, a reached limit) are snackbars from the bottom (`SnackbarHost`): they
+  go by themselves and have a close button. Nothing else of ours floats over content, apart from the offline overlay,
+  the sessions menu and live voice. No fixed bars over lists: what sits above a list scrolls with it (`listHeader`,
+  `ListHeaderSection`).
 - Same names as Android (Home, Sessions, Ask MindWheel, Backlog, Facts, Follow-ups, Meetings, Factories, Test…).
 - Numbers in `Text` with string interpolation get locale grouping ("#4.211"): use `Text(verbatim:)` for ids.
 - Loading from the Mac: `Loading { … } content: { value, reload in … }` reloads on `index.changed` and pull to

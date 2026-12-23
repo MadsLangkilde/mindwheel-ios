@@ -1,6 +1,6 @@
 import Foundation
 
-/// The sessions that matter now, at the top of the Sessions tab and on Home: those that need the user first, then
+/// The sessions that matter now, at the top of the sessions menu and on Home: those that need the user first, then
 /// those working, then the most recently touched.
 public enum RecentSessions {
     /// How many the top of Sessions lists.
@@ -134,9 +134,14 @@ public struct PendingFacts: Equatable, Sendable {
         return keys.map { k in (k, entries.filter { $0.scope == k }) }
     }
 
-    public static func load(_ call: (String, JSONObject) async throws -> JSONObject) async throws -> PendingFacts {
+    /// The facts waiting in `scope` (every scope with none). A Mac from before 2026-12-23 answers with every scope's:
+    /// `visible` (`Scopes.visible`) then keeps those of the scopes `scope` shows, unless `macFilters`.
+    public static func load(scope: String? = nil, visible: Set<String>? = nil, macFilters: Bool = true,
+                            _ call: (String, JSONObject) async throws -> JSONObject) async throws -> PendingFacts {
         do {
-            return parse(try await call("facts.pending", JSONObject()))
+            let all = parse(try await call("facts.pending", jsonOf(("scope", scope))))
+            if macFilters { return all }
+            return PendingFacts(supported: true, entries: all.entries.filter { Scopes.shows(visible, $0.scope, unscoped: true) })
         } catch let e as RemoteError where e.isUnknownMethod {
             return missing
         }

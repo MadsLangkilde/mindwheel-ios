@@ -8,6 +8,8 @@ final class ChatModel {
     private(set) var log = ChatLog()
     private(set) var loaded = false
     private(set) var error: String?
+    /// The Mac no longer has this session (`SessionGone`): not a problem to retry, nothing more to fetch or send.
+    private(set) var gone = false
     var id: String?
     /// The reply whose question the user dismissed here, hidden until the Mac says so too.
     var dismissedAt: Int?
@@ -29,6 +31,7 @@ final class ChatModel {
         log = ChatLog()
         loaded = false
         error = nil
+        gone = false
         dismissedAt = nil
         askSettled = nil
         archiveAnswered = false
@@ -65,8 +68,15 @@ final class ChatModel {
                 }
                 loaded = true
                 error = nil
+                gone = false
             } catch {
-                self.error = error.userMessage
+                if SessionGone.of(error) {
+                    gone = true
+                    self.error = nil
+                    loaded = true
+                } else {
+                    self.error = error.userMessage
+                }
             }
         } while again
     }
@@ -98,6 +108,7 @@ final class ChatModel {
             log.failPending(key: key)
             throw e
         } catch {
+            if SessionGone.of(error) { gone = true }
             if (error as? RemoteError)?.code == "limited" { log.dropPending(key: key) } else { log.failPending(key: key) }
             throw error
         }
@@ -156,8 +167,9 @@ final class SessionChats {
 
 /// The messages of a session and a box to answer in. Claude's steps fold into a line between messages; the reply
 /// the session waits on gets its options as buttons and a cross that dismisses the question. Above the messages, where
-/// the session is in its work. Below them, in the layout: a refused tool, a question put to the overview, how many
-/// messages wait, live chat, and the box.
+/// the session is in its work. After them, as the conversation's last row: a refused tool, a question put to the
+/// overview, the board question, how many messages wait; a card that comes up while the user is at the end scrolls into
+/// view. Below, pinned: the box, or live voice over the conversation, which blurs behind it.
 struct ChatPane<Header: View>: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -215,6 +227,7 @@ struct ChatPane<Header: View>: View {
         let ask = session?.asks.flatMap { $0 == chat.askSettled || busy ? nil : $0 }
         let lastIsSteps: Bool = { if case .steps = rows.last { return true }; return false }()
         let retry = SessionRetry.of(items, session: session, busy: busy)
+        let signInAt = ClaudeSignIn.errorIndex(items, session: session, busy: busy, shows: app.claudeSignIn?.shows == true)
         let liveTarget = session?.background == nil ? chat.id.map { LiveChatTarget.session($0) } : nil
         let liveHere = liveTarget.flatMap { app.live.here($0) } != nil
         let liveKey = app.live.chat.sentTurns + (app.voice?.bubbles.count ?? 0)
@@ -228,7 +241,8 @@ struct ChatPane<Header: View>: View {
         }()
         let cards = [log.refused && !busy ? "refused" : "", session?.asksArchive == true && !chat.archiveAnswered && !busy ? "archive" : "",
                      session?.trustAsk != nil ? "trust" : "", ask != nil ? "ask" : "", tracker.map { "tracker\($0.workItem)\($0.event)" } ?? "",
-                     fallback?.text ?? ""].joined(separator: "|")
+                     fallback?.text ?? "", log.queued > 0 ? "queued" : "", session?.background != nil ? "background" : "",
+                     chat.error != nil && chat.loaded ? "error" : ""].joined(separator: "|")
         VStack(spacing: 0) {
             if session?.incognito == true { IncognitoLine() }
             if let p = session?.progress, session?.role != "overseer" { SessionProgressLine(progress: p, busy: busy) }
@@ -246,7 +260,7 @@ struct ChatPane<Header: View>: View {
                         ForEach(rows) { row in
                             if let day = days[row.id] { DaySeparator(text: day) }
                             rowView(row, last: row == rows.last, busy: busy, active: locked ? nil : active, waiting: locked ? nil : waiting,
-                                    retry: retry)
+                                    retry: retry, signInAt: signInAt)
                         }
                         if !log.suggestions.isEmpty {
                             SuggestionCards(suggestions: log.suggestions, title: "Suggested by this session") { await chat.fetch(app) }
@@ -257,15 +271,22 @@ struct ChatPane<Header: View>: View {
                         if busy && !lastIsSteps {
                             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").font(.subheadline).foregroundStyle(.secondary) }
                         }
+                        answerCards(session: session, busy: busy, locked: locked, ask: ask, active: active, tracker: tracker, fallback: fallback)
                         Color.clear.frame(height: 1).id("end")
                     }
                     .scrollTargetLayout()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                     .animation(.motion(reduceMotion), value: waiting)
+                    .animation(.motion(reduceMotion), value: cards)
                 }
                 .onScrollTargetVisibilityChange(idType: String.self) { ids in topRow = ids.first { $0 != "end" } }
                 .fadingEdges()
+                .blur(radius: liveHere ? 14 : 0)
+                .allowsHitTesting(!liveHere)
+                .overlay {
+                    if liveHere { LiveVeil().transition(.opacity) }
+                }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if liveHere, let liveTarget { LiveVoiceOverlay(target: liveTarget) }
                 }
@@ -294,6 +315,13 @@ struct ChatPane<Header: View>: View {
                     }
                 }
                 .onChange(of: busy) { _, _ in follow(proxy) }
+                .onChange(of: cards) { _, now in
+                    guard now.contains(where: { $0 != "|" }) else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        follow(proxy)
+                    }
+                }
                 .onChange(of: chat.loaded) { _, _ in openAtEnd(proxy) }
                 .onChange(of: chat.id) { _, _ in openAtEnd(proxy) }
                 .onChange(of: liveHere) { _, _ in openAtEnd(proxy) }
@@ -310,48 +338,12 @@ struct ChatPane<Header: View>: View {
                 .onDisappear { chat.position = atEnd ? nil : topRow.map { ($0, items.count) } }
                 .onChange(of: items.isEmpty) { _, empty in if !empty { PerfLog.content("chat", from: "network") } }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                if let e = chat.error, chat.loaded {
-                    ErrorRetry(message: e) { Task { await chat.fetch(app) } }
-                }
-                if log.refused && !busy && session?.background == nil, let id = chat.id {
-                    PermissionCard(session: id, denials: log.denials) { await chat.fetch(app) }
-                        .transition(.card)
-                }
-                if session?.asksArchive == true && !chat.archiveAnswered && !busy {
-                    ArchiveAskCard(enabled: !locked, answer: answerArchive)
-                        .transition(.card)
-                }
-                if let trust = session?.trustAsk {
-                    TrustAskCard(ask: trust, enabled: !chat.trustAnswering, answer: answerTrust)
-                        .transition(.card)
-                }
-                if let ask {
-                    SessionAskCard(ask: ask, enabled: !locked, answer: { send($0, settling: ask) },
-                                   dismiss: { dismissQuestion(at: active, ask: ask) })
-                        .transition(.card)
-                }
-                if let tracker, let id = chat.id {
-                    TrackerAskCard(session: id, ask: tracker) { await chat.fetch(app) }
-                        .transition(.card)
-                }
-                if let fallback {
-                    QuestionAnswerCard(text: fallback.text, options: fallback.options) { send($0) }
-                        .transition(.card)
-                }
-                if log.queued > 0 { QueuedLine(count: log.queued) }
-                if let s = session, s.background != nil, let id = chat.id {
-                    BackgroundSessionCard(session: id, state: s.state.isEmpty ? log.state : s.state,
-                                          prompt: s.background?.prompt) { await chat.fetch(app) }
-                }
-                if !liveHere {
-                    Composer(placeholder: placeholder, enabled: chat.id != nil, live: liveTarget,
-                             slash: SlashSource(session: chat.id, scope: nil), draft: $draft, pastes: $pastes) { send(typed: $0, pastes: $1) }
-                }
+            if !liveHere {
+                Composer(placeholder: placeholder, enabled: chat.id != nil, live: liveTarget,
+                         slash: SlashSource(session: chat.id, scope: nil), draft: $draft, pastes: $pastes) { send(typed: $0, pastes: $1) }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, liveHere ? 0 : 8)
-            .animation(.motion(reduceMotion), value: cards)
         }
         .environment(\.liveNamespace, liveNS)
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: liveKey)
@@ -365,8 +357,50 @@ struct ChatPane<Header: View>: View {
         .task(id: app.refresh) { if chat.loaded { await chat.fetch(app) } }
     }
 
+    /// What the session waits on from the user, as the conversation's last row: refusals, archiving, trust, a
+    /// question, the board, how many messages wait, a background session, and a load that failed.
     @ViewBuilder
-    private func rowView(_ row: ChatRow, last: Bool, busy: Bool, active: Int?, waiting: Int?, retry: SessionRetry?) -> some View {
+    private func answerCards(session: SessionInfo?, busy: Bool, locked: Bool, ask: SessionAsk?, active: Int?, tracker: TrackerAsk?,
+                             fallback: (text: String, options: [String])?) -> some View {
+        let log = chat.log
+        if let e = chat.error, chat.loaded {
+            ErrorRetry(message: e) { Task { await chat.fetch(app) } }
+        }
+        if log.refused && !busy && session?.background == nil, let id = chat.id {
+            PermissionCard(session: id, denials: log.denials) { await chat.fetch(app) }
+                .transition(.card)
+        }
+        if session?.asksArchive == true && !chat.archiveAnswered && !busy {
+            ArchiveAskCard(enabled: !locked, answer: answerArchive)
+                .transition(.card)
+        }
+        if let trust = session?.trustAsk {
+            TrustAskCard(ask: trust, enabled: !chat.trustAnswering, answer: answerTrust)
+                .transition(.card)
+        }
+        if let ask {
+            SessionAskCard(ask: ask, enabled: !locked, answer: { send($0, settling: ask) },
+                           dismiss: { dismissQuestion(at: active, ask: ask) })
+                .transition(.card)
+        }
+        if let tracker, let id = chat.id {
+            TrackerAskCard(session: id, ask: tracker) { await chat.fetch(app) }
+                .transition(.card)
+        }
+        if let fallback {
+            QuestionAnswerCard(text: fallback.text, options: fallback.options) { send($0) }
+                .transition(.card)
+        }
+        if log.queued > 0 { QueuedLine(count: log.queued) }
+        if let s = session, s.background != nil, let id = chat.id {
+            BackgroundSessionCard(session: id, state: s.state.isEmpty ? log.state : s.state,
+                                  prompt: s.background?.prompt) { await chat.fetch(app) }
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: ChatRow, last: Bool, busy: Bool, active: Int?, waiting: Int?, retry: SessionRetry?,
+                         signInAt: Int?) -> some View {
         switch row {
         case .steps(_, let steps):
             StepsRow(items: steps, running: busy && last, open: Binding(get: { openSteps.contains(row.id) },
@@ -404,7 +438,11 @@ struct ChatPane<Header: View>: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(item.text, icon: "exclamationmark.triangle").font(.subheadline).foregroundStyle(Brand.error)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let retry, retry.index == index { RetryUnderError(retrying: chat.retrying, retry: retrySession) }
+                    if signInAt == index {
+                        ClaudeSignInCard()
+                    } else if let retry, retry.index == index {
+                        RetryUnderError(retrying: chat.retrying, retry: retrySession)
+                    }
                 }
             } else {
                 Text(item.text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -440,15 +478,20 @@ struct ChatPane<Header: View>: View {
                     giveBack(back?.typed ?? text)
                     pastes = (back?.pastes ?? []) + pastes
                 }
-                app.notSent(error)
+                notSent(error)
             }
         }
     }
 
     private func resend(_ key: Int) {
         Task {
-            do { try await chat.resend(key: key, app: app) } catch { app.notSent(error) }
+            do { try await chat.resend(key: key, app: app) } catch { notSent(error) }
         }
+    }
+
+    /// Not sent, unless the session is gone: then its screen says so and nothing else does.
+    private func notSent(_ error: Error) {
+        if !SessionArchive.shared.goneIf(chat.id, error) { app.notSent(error) }
     }
 
     private func giveBack(_ text: String) {
@@ -465,7 +508,7 @@ struct ChatPane<Header: View>: View {
                 await chat.fetch(app)
             } catch {
                 chat.archiveAnswered = false
-                app.notSent(error)
+                notSent(error)
             }
         }
     }
@@ -481,7 +524,7 @@ struct ChatPane<Header: View>: View {
             } catch let e as RemoteError where e.isUnknownMethod {
                 app.problem("Update MindWheel on the Mac to answer this here.")
             } catch {
-                app.problem(error)
+                if !SessionArchive.shared.goneIf(id, error) { app.problem(error) }
             }
         }
     }
@@ -493,10 +536,14 @@ struct ChatPane<Header: View>: View {
             defer { chat.retrying = false }
             do {
                 let o = try await app.runAction("session.retry", jsonOf(("id", id)))
-                if o.status == .failed { app.problem(o.speech.isEmpty ? "Update MindWheel on the Mac to try again from here." : o.speech) }
+                if SessionGone.of(o) {
+                    SessionArchive.shared.markGone(id)
+                } else if o.status == .failed {
+                    app.problem(o.speech.isEmpty ? "Update MindWheel on the Mac to try again from here." : o.speech)
+                }
                 await chat.fetch(app)
             } catch {
-                app.problem(error)
+                if !SessionArchive.shared.goneIf(id, error) { app.problem(error) }
             }
         }
     }
@@ -517,7 +564,7 @@ struct ChatPane<Header: View>: View {
             } catch {
                 chat.dismissedAt = nil
                 chat.askSettled = nil
-                app.notSent(error)
+                notSent(error)
             }
         }
     }
@@ -530,6 +577,17 @@ extension ChatPane where Header == EmptyView {
 }
 
 /// Under a session's last error: Try Again, which shows it is on its way at once.
+/// Over the conversation while live voice runs: a veil that deepens towards the voice panel, so the panel stands out
+/// and what is behind reads as paused. It takes the taps meant for the blurred conversation.
+struct LiveVeil: View {
+    var body: some View {
+        LinearGradient(colors: [Brand.background.opacity(0.25), Brand.background.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .accessibilityHidden(true)
+    }
+}
+
 struct RetryUnderError: View {
     let retrying: Bool
     let retry: () -> Void
@@ -718,9 +776,9 @@ struct Composer: View {
     }
 }
 
-/// A session's chat: its title (incognito marked), how a usage limit holds it and where its code is, a merged or
-/// closed pull request's question, then the messages. The menu has Test's deliveries for a Build session, archive,
-/// and Show on the Mac.
+/// A session's chat: its title (incognito marked), whether it is archived (with Bring Back), how a usage limit holds
+/// it and where its code is, a merged or closed pull request's question, then the messages. The menu has Test's
+/// deliveries for a Build session, archive, and Show on the Mac. A session the Mac no longer has says so, calmly.
 struct SessionChatView: View {
     @Environment(AppModel.self) private var app
     let id: String
@@ -729,11 +787,34 @@ struct SessionChatView: View {
     var body: some View {
         let chat = app.chats.model(id)
         let shownTitle = chat.log.title ?? title
+        let gone = chat.gone || SessionArchive.shared.gone.contains(id)
+        Group {
+            if gone {
+                GoneSession(title: shownTitle)
+            } else {
+                pane(chat, title: shownTitle)
+            }
+        }
+        .navigationTitle(shownTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !gone {
+                ToolbarItem(placement: .topBarTrailing) { SessionMenu(id: id, title: shownTitle, session: chat.log.session) }
+            }
+        }
+        .modifier(KeepQuestion(id: id, chat: chat))
+        .onChange(of: chat.gone) { _, now in if now { SessionArchive.shared.markGone(id) } }
+    }
+
+    private func pane(_ chat: ChatModel, title shownTitle: String) -> some View {
         ChatPane(chat: chat) { s in
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if s?.incognito == true { Image(icon: "eye.slash").foregroundStyle(.secondary).accessibilityLabel("Incognito") }
                     Text(shownTitle).font(.headline).fixedSize(horizontal: false, vertical: true)
+                }
+                if let s, SessionArchive.shared.overrides[id] ?? s.archived {
+                    ArchivedLine(id: id)
                 }
                 if let s {
                     let limit = s.limitText()
@@ -753,12 +834,57 @@ struct SessionChatView: View {
                 }
             }
         }
-        .navigationTitle(shownTitle)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { SessionMenu(id: id, title: shownTitle, session: chat.log.session) }
+    }
+}
+
+/// A session the Mac no longer has: what happened, and Close. Never an error with Retry.
+private struct GoneSession: View {
+    @Environment(Navigator.self) private var navigator
+    let title: String
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ListEmptyState(text: "“\(title)” is gone", systemImage: "archivebox",
+                               detail: "It was deleted on the Mac, so there is nothing more in it to read or answer.")
+                Button("Close") { navigator.back() }.buttonStyle(.bordered)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .modifier(KeepQuestion(id: id, chat: chat))
+    }
+}
+
+/// An archived session's line under its title: Archived, and Bring Back.
+private struct ArchivedLine: View {
+    @Environment(AppModel.self) private var app
+    let id: String
+    @State private var bringing = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(icon: "archivebox").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("Archived").font(.subheadline).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Button(bringing ? "Bringing back…" : "Bring Back") { bringBack() }
+                .buttonStyle(.borderless)
+                .disabled(bringing)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
+    }
+
+    private func bringBack() {
+        bringing = true
+        Task {
+            defer { bringing = false }
+            do {
+                if case .restored = try await SessionArchive.shared.restore(app, id: id) { app.bumpRefresh() }
+            } catch {
+                if !SessionGone.of(error) { app.problem(error) }
+            }
+        }
     }
 }
 
@@ -789,7 +915,7 @@ struct KeepQuestion: ViewModifier {
         content
             .onAppear {
                 let g = LeaveGuard { [chat, asking] leave in
-                    guard chat.log.fileGuess != nil, let s = chat.log.session, s.ask, !s.incognito else { return false }
+                    guard !chat.gone, chat.log.fileGuess != nil, let s = chat.log.session, s.ask, !s.incognito else { return false }
                     asking.leaving = Leaving(go: leave)
                     return true
                 }
@@ -819,10 +945,11 @@ struct KeepQuestion: ViewModifier {
                     _ = try await app.call("session.file", jsonOf(("id", id), ("space", space.rawValue)))
                 } else {
                     _ = try await app.call("session.abandon", jsonOf(("id", id)))
+                    SessionArchive.shared.markGone(id)
                 }
                 app.bumpRefresh()
             } catch {
-                app.problem(error)
+                if !SessionArchive.shared.goneIf(id, error) { app.problem(error) }
             }
         }
         l.go()

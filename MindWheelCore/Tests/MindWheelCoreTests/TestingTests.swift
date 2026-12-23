@@ -84,6 +84,15 @@ final class TestScreenLogicTests: XCTestCase {
         let older = OlderBuilds.of(target: "app", deliveries: [a, b, c, d], shown: "c")
         XCTAssertEqual(older.map(\.id), ["b", "a"])
         XCTAssertEqual(OlderBuilds.deletable(older).map(\.id), ["a"])
-        XCTAssertEqual(OlderBuilds.title(2), "Older builds · 2")
+        XCTAssertEqual(OlderBuilds.title(2), "Previous builds · 2")
+    }
+
+    func testPreviousBuildsAreEveryTargetsOlderOnesThenThoseOfTargetsGone() {
+        let a = Delivery(id: "a", target: "app", kind: "url", title: "A")
+        let w = Delivery(id: "w", target: "web", kind: "url", title: "W")
+        let gone = Delivery(id: "g", target: "old", kind: "url", title: "G")
+        let previous = OlderBuilds.previous(targets: ["web", "app", "none"], older: ["app": [a], "web": [w]], earlier: [gone])
+        XCTAssertEqual(previous.map(\.id), ["w", "a", "g"])
+        XCTAssertTrue(OlderBuilds.previous(targets: [], older: [:], earlier: []).isEmpty)
     }
 }

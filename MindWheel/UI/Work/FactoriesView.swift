@@ -24,8 +24,8 @@ func deleteFactory(_ app: AppModel, id: String, name: String) async -> Bool {
 
 let factoryDeleteMessage = "The factory and its settings go away. If it is running, it stops first; sessions it started keep their work."
 
-/// The software factories of the phone's project: how each runs, what's on its board and what's in main; start,
-/// pause, resume and stop, and its board. `filter` keeps only those running or those with questions.
+/// The software factories of the phone's project: how each runs, what's on its board and what's in main; a tap opens
+/// its board, its options start, pause, resume and stop it. `filter` keeps only those running or those with questions.
 struct FactoriesView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.navigate) private var navigate
@@ -35,13 +35,6 @@ struct FactoriesView: View {
     @State private var settingsFor: Factory?
     @State private var pending: (factory: String, action: String)?
 
-    /// A factory in the strip at the top: how it runs, and what is in its lanes.
-    static func stripTile(_ f: Factory) -> StripTile {
-        let lanes = FactoryLine.text(f).components(separatedBy: " · ").dropFirst().joined(separator: " · ")
-        return StripTile(id: f.id, title: f.name, value: f.statusTitle, detail: lanes.isEmpty ? nil : lanes,
-                         status: FactoryLine.needsYou(f) ? .needsYou : f.isRunning ? .running : .idle, route: .factoryBoard(id: f.id, name: f.name))
-    }
-
     var body: some View {
         let scope = app.currentScope
         Loading(key: scope ?? "", trigger: tick) {
@@ -50,9 +43,6 @@ struct FactoriesView: View {
         } content: { all, _ in
             let factories = FactoryControls.filtered(all, filter)
             List {
-                if filter == nil && !all.isEmpty {
-                    TileStripSection(kind: .factoriesStrip, title: "At a glance", tiles: all.map(Self.stripTile))
-                }
                 Section {
                     Text("A factory takes work items, builds them in sessions and opens pull requests, asking you when it needs to.")
                         .foregroundStyle(.secondary)
@@ -100,6 +90,9 @@ struct FactoriesView: View {
     }
 }
 
+/// A factory in the list: its name, its state where the eye lands first (Running, Paused, Hasn't run…) with what needs
+/// the user and what works, then what's in main. Tapping it opens its board; the options button holds starting,
+/// pausing or stopping it, and Edit, Run settings, Duplicate and Delete.
 private struct FactoryCard: View {
     @Environment(\.navigate) private var navigate
     let factory: Factory
@@ -113,38 +106,48 @@ private struct FactoryCard: View {
         let counts = FactoryControls.counts(f)
         let open = { navigate(.factoryBoard(id: f.id, name: f.name)) }
         Section {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top) {
-                    Button(action: open) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(f.name).font(.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
-                            Text(verbatim: "\(factoryStatusTitle(f.status)) · \(f.maxParallel) at a time").font(.subheadline).foregroundStyle(.secondary)
+            HStack(alignment: .top, spacing: 8) {
+                Button(action: open) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(f.name).font(.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                        FlowLayout {
+                            if let pending {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text(FactoryControls.pendingText(pending)).font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            } else {
+                                StatusChip(text: factoryStatusTitle(f.status), status: factoryItemStatus(f.status))
+                            }
+                            if let n = counts.needsYou { StatusChip(text: n, status: .needsYou) }
+                            ForEach(counts.others, id: \.self) { Chip(text: $0) }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        if f.status == "windingDown" && pending == nil {
+                            Text("Finishing the steps it's on, then it stops.").font(.footnote).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let m = f.mainText { Text(m).font(.footnote).foregroundStyle(.secondary).lineLimit(3) }
                     }
-                    .buttonStyle(.plain)
-                    Menu {
-                        Button { navigate(.factoryEditor(id: f.id, duplicate: false)) } label: { Label("Edit", icon: "pencil") }
-                        Button(action: settings) { Label("Run settings", icon: "slider.horizontal.3") }
-                        Button { navigate(.factoryEditor(id: f.id, duplicate: true)) } label: { Label("Duplicate", icon: "plus.square.on.square") }
-                        Button(role: .destructive, action: delete) { Label("Delete", icon: "trash") }
-                    } label: {
-                        Image(icon: "ellipsis.circle").imageScale(.large)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Menu {
+                    ForEach(Array(FactoryControls.buttons(f.status).enumerated()), id: \.offset) { _, b in
+                        Button(b.title) { run(b.action, jsonOf(("factory", f.id))) }
                     }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("More for \(f.name)")
+                    Divider()
+                    Button(action: open) { Label("Open the board", glyph: .boardColumn) }
+                    Button { navigate(.factoryEditor(id: f.id, duplicate: false)) } label: { Label("Edit", icon: "pencil") }
+                    Button(action: settings) { Label("Run settings", icon: "slider.horizontal.3") }
+                    Button { navigate(.factoryEditor(id: f.id, duplicate: true)) } label: { Label("Duplicate", icon: "plus.square.on.square") }
+                    Button(role: .destructive, action: delete) { Label("Delete", icon: "trash") }
+                } label: {
+                    Image(icon: "ellipsis.circle").imageScale(.large)
                 }
-                if counts.needsYou != nil || !counts.others.isEmpty {
-                    FlowLayout {
-                        if let n = counts.needsYou { StatusChip(text: n, status: .needsYou) }
-                        ForEach(counts.others, id: \.self) { Chip(text: $0) }
-                    }
-                }
-                if let m = f.mainText { Text(m).font(.footnote).foregroundStyle(.secondary).lineLimit(3) }
-                FactoryControlButtons(status: f.status, pending: pending) { run($0, jsonOf(("factory", f.id))) } extra: {
-                    Button("Open the board", action: open).buttonStyle(.borderless)
-                }
+                .buttonStyle(.borderless)
+                .disabled(pending != nil)
+                .accessibilityLabel("Options for \(f.name)")
             }
             .padding(.vertical, 4)
         }

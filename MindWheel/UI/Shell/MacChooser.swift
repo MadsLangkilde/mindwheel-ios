@@ -60,14 +60,17 @@ final class MacReachability {
     }
 }
 
-/// "Which MindWheel?": the paired Macs as cards (name, online or not, when last used), the last used one picked,
-/// and "Remember this choice". At launch with several paired, and as a sheet from the top bar or the overlay.
+/// "Which MindWheel?": the paired Macs as cards (name, whose it is and on which computer, online or not, when last
+/// used; the one the phone is on says so), and "Remember this choice". One tap switches. Out of the top bar it lists
+/// the other people's MindWheels joined before too. At launch with several paired, and as a sheet from the top bar or
+/// the overlay.
 struct MacChooser: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     /// Shown at launch, before anything connects (no Cancel).
     var atLaunch = false
-    @State private var picked: String?
+    /// Opens someone else's MindWheel joined before; nil leaves them out.
+    var openGuest: ((MindWheelLink) -> Void)? = nil
     @State private var reach = MacReachability()
     @State private var pairing = false
     @State private var managing = false
@@ -75,18 +78,24 @@ struct MacChooser: View {
     var body: some View {
         let pairings = app.connection.pairings
         let macs = MacChoice.ordered(pairings)
-        let selected = picked ?? (atLaunch ? MacChoice.preselected(pairings) : pairings.active?.fingerprint)
+        let selected = atLaunch ? MacChoice.preselected(pairings) : pairings.active?.fingerprint
+        let shared: [MindWheelLink] = openGuest == nil ? [] : app.guests.saved.filter { g in !pairings.macs.contains { $0.isMac(g.fingerprint) } }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     BrandMark(size: 34)
                     Text("Which MindWheel?").font(Typeface.heading(30, relativeTo: .largeTitle)).tracking(-0.6)
                     Text(atLaunch ? "You're paired with more than one. Pick the one to use now; you can switch any time from the top bar."
-                                  : "Switch to another MindWheel. Each keeps its own screens, layouts and what was loaded.")
+                                  : "Tap one to switch to it. Each keeps its own projects, screens and layouts.")
                         .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.bottom, 4)
+                if !shared.isEmpty { heading("Yours") }
                 ForEach(macs) { m in card(m, selected: m.fingerprint == selected) }
+                if !shared.isEmpty, let openGuest {
+                    heading("Shared with you").padding(.top, 6)
+                    ForEach(shared) { l in guestCard(l, open: openGuest) }
+                }
                 Toggle(isOn: Binding(get: { app.settings.rememberMac }, set: { app.setRememberMac($0, current: selected) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Remember this choice").font(.subheadline.weight(.medium))
@@ -95,16 +104,8 @@ struct MacChooser: View {
                 }
                 .padding(14)
                 .glass(radius: 18)
-                Button {
-                    if let s = selected { app.chooseMac(s) }
-                    if !atLaunch { dismiss() }
-                } label: {
-                    Text(atLaunch ? "Connect" : "Switch").font(.headline).frame(maxWidth: .infinity, minHeight: 32)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(selected == nil || (!atLaunch && selected.map { app.connection.active?.isMac($0) == true } == true))
                 ButtonRow {
-                    Button { pairing = true } label: { Label("Pair another Mac…", icon: "plus") }
+                    Button { pairing = true } label: { Label("Add another MindWheel…", icon: "plus") }
                     if !atLaunch { Button { managing = true } label: { Label("Manage…", icon: "gearshape") } }
                 }
             }
@@ -129,9 +130,54 @@ struct MacChooser: View {
         }
     }
 
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.accent(app.mode)).accessibilityAddTraits(.isHeader)
+    }
+
+    private func pick(_ m: StoredPairing) {
+        app.chooseMac(m.fingerprint)
+        if !atLaunch { dismiss() }
+    }
+
+    private func guestCard(_ l: MindWheelLink, open: @escaping (MindWheelLink) -> Void) -> some View {
+        let st = app.guests.connection(id: l.id)?.state
+        let color: Color = st == .admitted ? Brand.done : Color.secondary
+        let who = MacChoice.whoLine(name: l.shownName, owner: l.owner, machine: l.name)
+        return Button {
+            dismiss()
+            open(l)
+        } label: {
+            HStack(alignment: .center, spacing: 14) {
+                Image(icon: "desktopcomputer")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(l.shownName).font(Typeface.heading(18, relativeTo: .headline)).foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    if let who { Text(who).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading) }
+                    HStack(spacing: 6) {
+                        StatusDot(color: color, glows: st == .admitted)
+                        Text(st?.title ?? "Not connected").font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(icon: "chevron.right").foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+            .glass(radius: 20)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([l.shownName, who, st?.title ?? "Not connected"].compactMap { $0 }.joined(separator: ", "))
+    }
+
     private func card(_ m: StoredPairing, selected: Bool) -> some View {
         let (color, text) = status(m)
-        return Button { picked = m.fingerprint } label: {
+        let who = MacChoice.whoLine(m)
+        let onIt = !atLaunch && app.connection.pairings.isActive(m)
+        return Button { pick(m) } label: {
             HStack(alignment: .center, spacing: 14) {
                 Image(icon: "laptopcomputer")
                     .font(.title3)
@@ -139,13 +185,15 @@ struct MacChooser: View {
                     .frame(width: 44, height: 44)
                     .background(Brand.accent(app.mode).opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(m.macName).font(Typeface.heading(18, relativeTo: .headline)).foregroundStyle(.primary)
+                    Text(m.shownName).font(Typeface.heading(18, relativeTo: .headline)).foregroundStyle(.primary)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    if let who { Text(who).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading) }
                     HStack(spacing: 6) {
                         StatusDot(color: color, glows: color == Brand.done)
                         Text(text).font(.caption).foregroundStyle(.secondary)
                     }
                     Text(MacChoice.lastUsedText(m)).font(.caption).foregroundStyle(.secondary)
+                    if onIt { Text("You're on it").font(.caption.weight(.semibold)).foregroundStyle(Brand.accent(app.mode)) }
                 }
                 Spacer(minLength: 0)
                 Image(icon: selected ? "checkmark.circle.fill" : "circle")
@@ -157,7 +205,7 @@ struct MacChooser: View {
             .glass(radius: 20, accent: Brand.accent(app.mode), glow: selected)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(m.macName), \(text), \(MacChoice.lastUsedText(m))")
+        .accessibilityLabel([m.shownName, who, text, MacChoice.lastUsedText(m), onIt ? "you're on it" : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -169,7 +217,7 @@ struct MacChip: View {
 
     var body: some View {
         let on = app.connection.state.isConnected
-        let name = app.connection.pairedMacName ?? "Mac"
+        let name = app.connection.active?.shownName ?? "Mac"
         Button { app.showingMacPicker = true } label: {
             ZStack(alignment: .bottomTrailing) {
                 Image(icon: "laptopcomputer")

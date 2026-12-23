@@ -170,40 +170,22 @@ struct ScopePicker: View {
     }
 }
 
-/// The Mac the phone talks to and its connection; the menu switches Macs, pairs another or manages them.
-struct MacPicker: View {
+/// The MindWheel the phone is on, beside the project on Home and More: its name, and (in full) whose it is and how it
+/// is connected. Tapping opens "Which MindWheel?" to switch with one tap, add one or open someone else's.
+struct MindWheelPicker: View {
     @Environment(AppModel.self) private var app
     var compact = false
-    let go: (Route) -> Void
 
     var body: some View {
-        let pairings = app.connection.pairings
-        if let active = pairings.active {
+        if let active = app.connection.pairings.active {
             let status = MacStatus.text(active, isActive: true, app.connection.state)
-            if pairings.macs.count < 2 {
-                Button { go(.connection) } label: { PickerRowLabel(symbol: "laptopcomputer", heading: "Mac", value: active.macName, detail: status, compact: compact) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Mac: \(active.macName), \(status). Switch Mac")
-            } else {
-                Menu {
-                    Section("Your Macs") {
-                        ForEach(pairings.macs) { mac in
-                            let on = pairings.isActive(mac)
-                            Button { app.switchMac(mac.fingerprint) } label: {
-                                if on { Label(mac.macName, icon: "checkmark") } else { Text(mac.macName) }
-                                Text(MacStatus.text(mac, isActive: on, app.connection.state))
-                            }
-                        }
-                    }
-                    Section {
-                        Button { go(.pairMac) } label: { Label("Pair another Mac…", icon: "plus") }
-                        Button { go(.connection) } label: { Label("Manage Macs…", icon: "gearshape") }
-                    }
-                } label: {
-                    PickerRowLabel(symbol: "laptopcomputer", heading: "Mac", value: active.macName, detail: status, compact: compact)
-                }
-                .accessibilityLabel("Mac: \(active.macName), \(status). Switch Mac")
+            let who = MacChoice.whoLine(active)
+            Button { app.showingMacPicker = true } label: {
+                PickerRowLabel(symbol: "laptopcomputer", heading: "MindWheel", value: active.shownName,
+                               detail: [who, status].compactMap { $0 }.joined(separator: " · "), compact: compact)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel([ "MindWheel: \(active.shownName)", who, status].compactMap { $0 }.joined(separator: ", ") + ". Switch MindWheel")
         }
     }
 }

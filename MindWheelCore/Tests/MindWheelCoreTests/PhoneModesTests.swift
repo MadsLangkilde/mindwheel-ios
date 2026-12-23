@@ -17,25 +17,63 @@ private final class MemoryStore: PlainStore {
 
 final class TabLayoutTests: XCTestCase {
     func testDefaultBars() {
-        XCTAssertEqual(TabLayout.bar(nil, mode: .plan, sections: planSections).map(\.id), ["home", "sessions", "knowledge", "meetings", "more"])
-        XCTAssertEqual(TabLayout.bar(nil, mode: .build, sections: buildSections).map(\.id), ["home", "sessions", "factories", "work", "more"])
+        XCTAssertEqual(TabLayout.bar(nil, mode: .plan, sections: planSections).map(\.id), ["home", "section:backlog", "knowledge", "meetings", "more"])
+        XCTAssertEqual(TabLayout.bar(nil, mode: .build, sections: buildSections).map(\.id), ["home", "factories", "work", "test", "more"])
+        XCTAssertEqual(TabLayout.bar(nil, mode: .plan, sections: planSections).map { $0.root(mode: .plan) }[1], .backlog)
+        XCTAssertEqual(TabLayout.bar(nil, mode: .build, sections: buildSections).map { $0.root(mode: .build) }[3], .test)
+    }
+
+    func testAPlanWithoutABacklogTakesVoice() {
+        let noBacklog = planSections.filter { $0.id != "backlog" }
+        XCTAssertEqual(TabLayout.bar(nil, mode: .plan, sections: noBacklog).map(\.id), ["home", "knowledge", "meetings", "voice", "more"])
+    }
+
+    func testSessionsAreNeverATabButTheirMenuCarriesWhatWaits() {
+        XCTAssertFalse(TabLayout.bar(["sessions", "section:sessions", "voice"], mode: .plan, sections: planSections).map(\.id).contains { $0.contains("sessions") })
+        XCTAssertFalse(TabLayout.pickable(.build, sections: buildSections).contains { $0.id.contains("sessions") })
+        XCTAssertFalse(TabLayout.more(.plan, sections: planSections, bar: TabLayout.bar(nil, mode: .plan, sections: planSections))
+            .contains { $0.id.contains("sessions") })
+        XCTAssertNil(PhoneTab(rawValue: "sessions"))
+        XCTAssertEqual(TabBadges.sessions(.plan, sections: [sec("sessions", needs: 2), sec("today", needs: 3)]), 2)
+        XCTAssertEqual(TabBadges.sessions(.build, sections: [sec("sessions", needs: 3), sec("factories", needs: 1)]), 3)
     }
 
     func testTheUsersChoiceIsKeptAndToppedUp() {
         XCTAssertEqual(TabLayout.bar(["section:research", "voice", "sessions"], mode: .plan, sections: planSections).map(\.id),
-                       ["home", "section:research", "voice", "sessions", "more"])
+                       ["home", "section:research", "voice", "section:backlog", "more"])
         XCTAssertEqual(TabLayout.slots(["voice", "voice", "gone", "section:nothere"], mode: .plan, sections: planSections).map(\.id),
-                       ["voice", "sessions", "knowledge"])
-        XCTAssertEqual(TabLayout.slots(["home", "more", "test"], mode: .build, sections: buildSections).map(\.id), ["test", "sessions", "factories"])
+                       ["voice", "section:backlog", "knowledge"])
+        XCTAssertEqual(TabLayout.slots(["home", "more", "test"], mode: .build, sections: buildSections).map(\.id), ["test"])
+    }
+
+    func testAnyNumberOfTabsFromNoneToWhatFits() {
+        XCTAssertEqual(TabLayout.bar([], mode: .build, sections: buildSections).map(\.id), ["home", "more"])
+        XCTAssertEqual(TabLayout.bar(["work"], mode: .build, sections: buildSections).map(\.id), ["home", "work", "more"])
+        let five = ["knowledge", "meetings", "voice", "section:research", "section:today"]
+        XCTAssertEqual(TabLayout.bar(five, mode: .plan, sections: planSections).map(\.id), ["home"] + five + ["more"])
+        XCTAssertEqual(TabLayout.bar(five, mode: .plan, sections: planSections, fits: 3).map(\.id), ["home", "knowledge", "meetings", "voice", "more"])
+        XCTAssertEqual(TabLayout.bar(five, mode: .plan, sections: planSections, fits: 0).map(\.id), ["home", "more"])
+        let bar = TabLayout.bar(five, mode: .plan, sections: planSections, fits: 3)
+        XCTAssertTrue(TabLayout.more(.plan, sections: planSections, bar: bar).map(\.id).contains("section:research"))
+        XCTAssertEqual(TabLayout.slots(["gone"], mode: .plan, sections: planSections).map(\.id), ["section:backlog"])
+    }
+
+    func testWhatFitsDependsOnTheWindowsWidth() {
+        XCTAssertEqual(TabLayout.freeSlots(width: 375), 3)
+        XCTAssertEqual(TabLayout.freeSlots(width: 393), 4)
+        XCTAssertEqual(TabLayout.freeSlots(width: 100), 0)
+        XCTAssertEqual(TabLayout.freeSlots(width: 1_024), TabLayout.mostFree)
     }
 
     func testHeldSectionsCannotBePickedTwice() {
         let ids = TabLayout.pickable(.plan, sections: planSections).map(\.id)
         XCTAssertTrue(ids.contains("section:research"))
+        XCTAssertTrue(ids.contains("section:backlog"))
         XCTAssertFalse(ids.contains("section:facts"))
         XCTAssertFalse(ids.contains("section:meetings"))
         XCTAssertFalse(ids.contains("section:project"))
-        XCTAssertEqual(Array(ids.prefix(7)), ["sessions", "knowledge", "meetings", "factories", "work", "test", "voice"])
+        XCTAssertFalse(TabLayout.pickable(.build, sections: buildSections + [sec("backlog")]).map(\.id).contains("section:backlog"))
+        XCTAssertEqual(Array(ids.prefix(6)), ["knowledge", "meetings", "factories", "work", "test", "voice"])
     }
 
     func testWhatIsNotATabGoesToMoreInTheMacsOrder() {
@@ -45,12 +83,14 @@ final class TabLayoutTests: XCTestCase {
                         "work", "section:architecture"])
         let buildBar = TabLayout.bar(nil, mode: .build, sections: buildSections)
         XCTAssertEqual(TabLayout.more(.build, sections: buildSections, bar: buildBar).map(\.id), [])
-        let noFactories = TabLayout.bar(["sessions", "voice", "test"], mode: .build, sections: buildSections)
-        XCTAssertEqual(TabLayout.more(.build, sections: buildSections, bar: noFactories).map(\.id), ["work", "factories"])
+        let noFactories = TabLayout.bar(["voice", "test", "work"], mode: .build, sections: buildSections)
+        XCTAssertEqual(TabLayout.more(.build, sections: buildSections, bar: noFactories).map(\.id), ["factories"])
+        let noWork = TabLayout.bar(["voice", "factories", "section:strategies"], mode: .build, sections: buildSections + [sec("strategies")])
+        XCTAssertEqual(TabLayout.more(.build, sections: buildSections + [sec("strategies")], bar: noWork).map(\.id), ["work", "test"])
     }
 
     func testAKnowledgeTabMovedAwaySendsItsSectionsToMore() {
-        let bar = TabLayout.bar(["sessions", "meetings", "voice"], mode: .plan, sections: planSections)
+        let bar = TabLayout.bar(["section:research", "meetings", "voice"], mode: .plan, sections: planSections)
         let more = TabLayout.more(.plan, sections: planSections, bar: bar).map(\.id)
         XCTAssertTrue(more.contains("knowledge"))
         XCTAssertEqual(more.filter { $0 == "knowledge" }.count, 1)
@@ -59,6 +99,8 @@ final class TabLayoutTests: XCTestCase {
     func testRoundTrip() {
         XCTAssertEqual(TabLayout.parse(TabLayout.serialize(["a", "section:b"])), ["a", "section:b"])
         XCTAssertNil(TabLayout.parse(""))
+        XCTAssertEqual(TabLayout.parse(TabLayout.serialize([])), [])
+        XCTAssertEqual(TabLayout.parse(TabLayout.serialize(["home", "a", "more"])), ["a"])
     }
 }
 
@@ -67,19 +109,29 @@ final class TabBadgeTests: XCTestCase {
         let sections = [sec("sessions", needs: 2, count: 9), sec("today", needs: 3, count: 3), sec("inbox", count: 7), sec("research")]
         let bar = TabLayout.bar(nil, mode: .plan, sections: sections)
         let b = TabBadges.badges(.plan, sections: sections, bar: bar, extras: ["inbox": 4, "factsToApprove": 5])
-        XCTAssertEqual(b["sessions"], 2)
+        XCTAssertNil(b["sessions"])
         XCTAssertEqual(b["knowledge"], 5)
         XCTAssertEqual(b["more"], 4)
         XCTAssertNil(b["home"])
+        XCTAssertEqual(TabBadges.sessions(.plan, sections: sections), 2)
     }
 
     func testBuildFactoriesAndOverviewWaits() {
         let sections = [sec("overview", needs: 1), sec("factories", needs: 2), sec("sessions", needs: 3)]
         let bar = TabLayout.bar(nil, mode: .build, sections: sections)
         let b = TabBadges.badges(.build, sections: sections, bar: bar)
-        XCTAssertEqual(b, ["sessions": 3, "factories": 2, "work": 1])
-        let without = TabLayout.bar(["sessions", "voice", "test"], mode: .build, sections: sections)
-        XCTAssertEqual(TabBadges.badges(.build, sections: sections, bar: without)["more"], 3)
+        XCTAssertEqual(b, ["factories": 2, "work": 1])
+        let without = TabLayout.bar(["voice", "test", "work"], mode: .build, sections: sections)
+        XCTAssertEqual(TabBadges.badges(.build, sections: sections, bar: without)["more"], 2)
+    }
+
+    func testWhatWaitsIsOnATabTheSessionsMenuOrMore() {
+        let sections = [sec("overview", needs: 1), sec("factories", needs: 2), sec("sessions", needs: 3), sec("testing", needs: 4)]
+        for saved in [nil, ["voice", "test", "work"]] as [[String]?] {
+            let bar = TabLayout.bar(saved, mode: .build, sections: sections)
+            let onTabs = TabBadges.badges(.build, sections: sections, bar: bar).values.reduce(0, +)
+            XCTAssertEqual(TabBadges.modeTotal(.build, sections: sections), onTabs + TabBadges.sessions(.build, sections: sections))
+        }
     }
 
     func testTheOtherModeShowsWhatWaitsThere() {
@@ -93,22 +145,30 @@ final class TabBadgeTests: XCTestCase {
 }
 
 final class DeepLinkTests: XCTestCase {
-    private let bars: [Mode: [String]] = [.plan: ["home", "sessions", "knowledge", "meetings", "more"],
-                                          .build: ["home", "sessions", "factories", "work", "more"]]
+    private let bars: [Mode: [String]] = [.plan: ["home", "section:backlog", "knowledge", "meetings", "more"],
+                                          .build: ["home", "factories", "work", "test", "more"]]
 
     func testScreensOpenInTheirModeAndTab() {
         XCTAssertEqual(DeepLink.target(.factoryBoard(id: "f", name: "F"), current: .plan, bars: bars),
                        DeepTarget(mode: .build, tab: "factories", path: [.factoryBoard(id: "f", name: "F")]))
         XCTAssertEqual(DeepLink.target(.factories, current: .plan, bars: bars), DeepTarget(mode: .build, tab: "factories", path: []))
         XCTAssertEqual(DeepLink.target(.entry(id: "e"), current: .build, bars: bars), DeepTarget(mode: .plan, tab: "knowledge", path: [.entry(id: "e")]))
-        XCTAssertEqual(DeepLink.target(.sessions(space: "build"), current: .plan, bars: bars), DeepTarget(mode: .build, tab: "sessions", path: []))
-        XCTAssertEqual(DeepLink.target(.sessionChat(id: "s", title: "S"), current: .build, bars: bars),
-                       DeepTarget(mode: .build, tab: "sessions", path: [.sessionChat(id: "s", title: "S")]))
         XCTAssertEqual(DeepLink.target(.home, current: .build, bars: bars), DeepTarget(mode: .build, tab: "home", path: []))
+        XCTAssertEqual(DeepLink.target(.test, current: .plan, bars: bars), DeepTarget(mode: .build, tab: "test", path: []))
+    }
+
+    func testASessionOpensOverHome() {
+        XCTAssertEqual(DeepLink.target(.sessionChat(id: "s", title: "S"), current: .build, bars: bars),
+                       DeepTarget(mode: .build, tab: "home", path: [.sessionChat(id: "s", title: "S")]))
+        XCTAssertEqual(DeepLink.target(.sessions(space: "build"), current: .plan, bars: bars),
+                       DeepTarget(mode: .build, tab: "home", path: [.sessions(space: "build")]))
+        XCTAssertEqual(DeepLink.target(.newSession(space: "plan", ask: false), current: .build, bars: bars),
+                       DeepTarget(mode: .plan, tab: "home", path: [.newSession(space: "plan", ask: false)]))
     }
 
     func testTestOpensInWorkWhenTestIsNoTab() {
-        XCTAssertEqual(DeepLink.target(.test, current: .plan, bars: bars), DeepTarget(mode: .build, tab: "work", path: [.test]))
+        let noTest: [Mode: [String]] = [.plan: bars[.plan]!, .build: ["home", "factories", "work", "voice", "more"]]
+        XCTAssertEqual(DeepLink.target(.test, current: .plan, bars: noTest), DeepTarget(mode: .build, tab: "work", path: [.test]))
     }
 
     func testAPlaceThatIsNoTabOpensFromMore() {

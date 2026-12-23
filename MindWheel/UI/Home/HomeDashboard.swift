@@ -28,24 +28,25 @@ struct HomeData {
         let macStats = app.hasFeature(StatsSummary.feature)
         let statsDays = max(has(.statistics) ? options.range : 0, has(.factories) ? options.range(.factories) : 0)
         let countHere = has(.statistics) && !macStats
-        async let st = macStats && statsDays > 0 ? try? app.call(StatsSummary.method, StatsSummary.params(days: statsDays)) : nil
-        async let s = has(.needsYou, .recentPlan, .working) || countHere ? try? app.call("sessions.list") : nil
+        async let st = macStats && statsDays > 0 ? try? app.call(StatsSummary.method, StatsSummary.params(days: statsDays, scope: scope)) : nil
+        async let s = has(.needsYou, .recentPlan, .working) || countHere ? try? app.call("sessions.list", jsonOf(("scope", scope))) : nil
         async let f = has(.factories, .needsYou) ? try? app.workData("factories.status", jsonOf(("scope", scope))) : nil
-        async let e = has(.today) ? try? app.runAction("calendar.upcoming", jsonOf(("days", 1))) : nil
-        async let p = has(.facts) ? try? PendingFacts.load { m, q in try await app.call(m, q) } : nil
+        async let e = has(.today) ? try? app.runAction("calendar.upcoming", jsonOf(("days", 1), ("scope", scope))) : nil
+        async let p = has(.facts) ? try? app.pendingFacts() : nil
         async let b = has(.latestBuild) || countHere ? try? TestBuilds.shared.status(app, scope: scope) : nil
-        async let r = has(.pullRequests) ? try? app.runAction("prs.reviews") : nil
-        async let pr = has(.pullRequests) ? try? app.workData("prs.list") : nil
-        async let rm = has(.reminders) ? try? app.runAction("reminders.list") : nil
+        async let r = has(.pullRequests) ? try? app.scopedData("prs.reviews", key: "reviews", field: "project") : nil
+        async let pr = has(.pullRequests) ? try? app.scopedData("prs.list", key: "prs", field: "scope") : nil
+        async let rm = has(.reminders) ? try? app.runAction("reminders.list", jsonOf(("scope", scope))) : nil
         async let fu = has(.followups) ? try? app.runAction("followups.list", jsonOf(("filter", FollowupFilter.mine.rawValue), ("scope", scope))) : nil
         async let g = has(.goals) ? try? app.workData("goals.list") : nil
         async let n = has(.meetingNotes) ? try? MeetingNotesApi.load(MeetingNotesFilter(scope: scope, limit: 3)) { m, q in try await app.call(m, q) } : nil
         async let mine = has(.myWork) ? try? app.call("tracker.items", jsonOf(("scope", scope), ("mine", true))) : nil
         async let all = has(.backlog) ? try? app.call("tracker.items", jsonOf(("scope", scope), ("mine", false))) : nil
-        async let o = has(.outside) ? try? app.workData("outside.list") : nil
+        async let o = has(.outside) ? try? app.scopedData("outside.list", key: "sessions", field: "scope") : nil
         let (ss, fs, ev, pf, bs, rv, prs, rms, fus, gs, ns, mw, bl, os) = await (s, f, e, p, b, r, pr, rm, fu, g, n, mine, all, o)
         let sessions = ss?.objects("sessions").map(SessionInfo.parse)
-        let builds = bs.map { _ in TestBuilds.shared.deliveries(scope: scope) }
+        let visible = app.visibleScopes
+        let builds = bs.map { _ in TestBuilds.shared.deliveries(visible: visible) }
         if let sessions { app.workingClock.observe(sessions) }
         var stats = await st.map(StatsSummary.parse)
         if stats == nil, countHere, sessions != nil || builds != nil {
@@ -57,9 +58,9 @@ struct HomeData {
             events: ev.flatMap { $0.status == .done ? $0.data : nil },
             pending: pf,
             builds: builds,
-            reviews: rv.flatMap { $0.status == .done ? $0.data.objects("reviews") : nil },
+            reviews: rv?.objects("reviews"),
             myPRs: prs?.objects("prs").map(PullRequest.parse),
-            reminders: rms,
+            reminders: rms.map { ScopedReminders.keep($0, visible: visible) },
             followups: fus.flatMap { $0.ok ? EntrySummary.list($0.data) : nil },
             goals: gs?.objects("goals").map(Goal.parse),
             notes: ns.map(\.notes),
@@ -131,7 +132,8 @@ struct HomeView: View {
     private func grid(_ layout: DashboardLayout, data d: HomeData?, editing: Bool, options: TileOptions) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HomeHeader(mode: mode)
+                HomeHeader(mode: mode).modifier(ApprovalsOnHome())
+                ClaudeSignInCard()
                 if editing { editBar(layout) }
                 if layout.tiles.isEmpty {
                     ListEmptyState(text: "Home has no tiles.", systemImage: "square.grid.2x2", detail: "Add the ones you want with Add tile.")
@@ -229,7 +231,10 @@ private struct HomeHeader: View {
                     .tracking(-0.6)
                     .accessibilityAddTraits(.isHeader)
             }
-            ScopePicker(compact: true) { _ in }
+            HStack(spacing: 8) {
+                MindWheelPicker(compact: true)
+                ScopePicker(compact: true) { _ in }
+            }
         }
     }
 }
@@ -516,54 +521,5 @@ private struct TilePreview: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-    }
-}
-
-/// Ask MindWheel on Home: write or talk, and the Ask MindWheel screen opens with it, in the mode's space.
-struct AskComposerCard: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.navigate) private var navigate
-    var mode: Mode = .plan
-    var tint: Color?
-    @State private var text = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                BrandMark(size: 22)
-                Text("Ask MindWheel").font(Typeface.heading(16, relativeTo: .headline))
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask anything…", text: $text, axis: .vertical)
-                    .lineLimit(1...3)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Radius.chip, style: .continuous))
-                    .submitLabel(.send)
-                    .onSubmit(send)
-                if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button {
-                        app.askHandoff = .voice
-                        navigate(.newSession(space: mode.rawValue))
-                    } label: {
-                        Image(glyph: .voice, filled: true).font(.title2).foregroundStyle(tint ?? Brand.accent(mode))
-                    }
-                    .accessibilityLabel("Talk live")
-                } else {
-                    Button(action: send) { Image(glyph: .send, filled: true).font(.title2).foregroundStyle(tint ?? Brand.accent(mode)) }
-                        .accessibilityLabel("Send")
-                }
-            }
-            .disabled(app.sendLock != nil)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func send() {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
-        app.askHandoff = .text(t)
-        text = ""
-        navigate(.newSession(space: mode.rawValue))
     }
 }

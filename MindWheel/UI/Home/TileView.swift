@@ -885,16 +885,13 @@ struct TileView: View {
 
     private func moveItem(_ s: SessionInfo, _ t: TrackerAsk, _ target: TrackerAsk.Target?, dismiss: Bool = false) async {
         let params = dismiss ? TrackerAsk.dismiss(session: s.id) : TrackerAsk.params(session: s.id, target: target, choice: 0, ask: t)
-        do { _ = try await app.call("session.tracker", params) } catch {
-            answered.remove(s.id)
-            app.notSent(error)
-        }
+        if await app.runAndReport("session.tracker", params)?.ok != true { answered.remove(s.id) }
     }
 
     private func answer(_ s: SessionInfo, _ option: String) async {
         do { _ = try await app.call("session.send", jsonOf(("id", s.id), ("text", option))) } catch {
             answered.remove(s.id)
-            app.notSent(error)
+            if !SessionArchive.shared.goneIf(s.id, error) { app.notSent(error) }
         }
     }
 
@@ -936,6 +933,8 @@ struct TileView: View {
 
     // MARK: Ask
 
+    /// Ask MindWheel: a way in (tapping the tile opens it), with the questions asked last when there is room. Typing and
+    /// talking are in the conversation it opens, not on Home.
     @ViewBuilder
     private func askTile(height: CGFloat, look: TileLook) -> some View {
         if size == .small {
@@ -943,23 +942,25 @@ struct TileView: View {
                 icon(look)
                 Spacer(minLength: 0)
                 Text("Ask").font(Typeface.heading(30, relativeTo: .title))
-                Text("Type or talk").font(.footnote).foregroundStyle(.secondary)
+                Text("Tap to ask").font(.footnote).foregroundStyle(.secondary)
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                AskComposerCard(mode: mode, tint: look.tint)
-                if size == .large {
-                    let recent = (data?.sessions ?? []).filter { $0.ask && !$0.archived }.sorted { $0.updated > $1.updated }
-                    if recent.isEmpty {
-                        quiet(data?.sessions == nil ? "" : "Your questions show here.")
-                    } else {
-                        Text("Recent questions").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        ForEach(recent.prefix(look.rows ?? max(1, TileMetrics.largeRows(height: Double(height)) - 3))) { s in
-                            Button { navigate(.sessionChat(id: s.id, title: s.title)) } label: {
-                                compactRow(TileRow(id: s.id, title: s.title, trailing: s.updatedDate.map { TimeText.at($0.timeIntervalSince1970) }))
-                            }
-                            .buttonStyle(.plain)
+                HStack(spacing: 8) {
+                    BrandMark(size: 22)
+                    Text("Ask MindWheel").font(Typeface.heading(16, relativeTo: .headline))
+                }
+                let recent = (data?.sessions ?? []).filter { $0.ask && !$0.archived }.sorted { $0.updated > $1.updated }
+                let rows = size == .large ? (look.rows ?? max(1, TileMetrics.largeRows(height: Double(height)) - 2)) : 1
+                if recent.isEmpty {
+                    quiet(data?.sessions == nil ? "" : "Nothing asked yet. Tap to ask MindWheel anything.")
+                } else {
+                    if size == .large { Text("Asked lately").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                    ForEach(recent.prefix(rows)) { s in
+                        Button { navigate(.sessionChat(id: s.id, title: s.title)) } label: {
+                            compactRow(TileRow(id: s.id, title: s.title, trailing: s.updatedDate.map { TimeText.at($0.timeIntervalSince1970) }))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 Spacer(minLength: 0)

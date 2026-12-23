@@ -135,6 +135,22 @@ public struct NavState: Equatable, Sendable {
         return false
     }
 
+    /// Without the screens of sessions that are `gone` (deleted on the Mac): taken off every stack, in both modes, so
+    /// coming back to a tab never lands on one. The screen on top of the tab the user is in stays, to say it calmly.
+    public mutating func dropSessions(_ gone: Set<String>) {
+        guard !gone.isEmpty else { return }
+        let shown = (mode, nav.current, place.path.count - 1)
+        for m in Mode.allCases {
+            guard var n = modes[m] else { continue }
+            for (id, p) in n.tabs {
+                n.tabs[id]!.path = p.path.enumerated().filter { i, r in
+                    (m, id, i) == shown || !(r.session.map(gone.contains) ?? false)
+                }.map { $0.element }
+            }
+            modes[m] = n
+        }
+    }
+
     /// Everything starts over (another Mac, another instance): each mode on Home, at its root.
     public mutating func restart() {
         self = NavState(mode: mode)
@@ -187,6 +203,15 @@ public final class LeaveGate {
 }
 
 public extension Route {
+    /// The session this screen shows or belongs to (its chat, a reply's links); nil for other screens.
+    var session: String? {
+        switch self {
+        case .sessionChat(let id, _): return id
+        case .linkViewer(let session, _, _): return session
+        default: return nil
+        }
+    }
+
     /// Where a new session starts when the user asks from this screen: on one of the Mac's factories, a Build
     /// session about it; elsewhere, one in `mode`, a question from Ask MindWheel with `ask` or a work session without.
     func newSessionFrom(mode: Mode, ask: Bool = true) -> Route {

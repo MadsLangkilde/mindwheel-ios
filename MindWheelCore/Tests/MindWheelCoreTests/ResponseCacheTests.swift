@@ -252,6 +252,73 @@ final class OfflineOverlayTests: XCTestCase {
         XCTAssertEqual(OfflineOverlay.title(mac: "Studio", everConnected: true), "Reconnecting to Studio…")
         XCTAssertEqual(OfflineOverlay.title(mac: "Studio", everConnected: false), "Connecting to Studio…")
     }
+
+    func testARetryTapSaysTryingUntilItsTryIsOverThenThatItGotNoAnswer() {
+        let at = { (s: TimeInterval) in self.t0.addingTimeInterval(s) }
+        var f = TryFeedback().tapped(at: at(1), tries: 4)
+        XCTAssertTrue(f.trying(at: at(1.1), tries: 4))
+        XCTAssertTrue(f.trying(at: at(1.5), tries: 5), "at least a moment, even when the try fails at once")
+        XCTAssertTrue(f.trying(at: at(5), tries: 4))
+        XCTAssertFalse(f.trying(at: at(5), tries: 5))
+        XCTAssertTrue(f.isOver(at: at(5), tries: 5))
+        XCTAssertFalse(f.trying(at: at(1 + TryFeedback.maximum), tries: 4), "never longer than the most")
+        XCTAssertEqual(f.nextChange(at: at(2), tries: 4), 0.2)
+        XCTAssertEqual(f.nextChange(at: at(5), tries: 5), 0)
+        f = f.ended(at: at(5))
+        XCTAssertFalse(f.trying(at: at(5.1), tries: 4))
+        XCTAssertFalse(f.isOver(at: at(5.1), tries: 4))
+        XCTAssertTrue(f.saysNoAnswer(at: at(5.1)))
+        XCTAssertEqual(f.nextChange(at: at(6), tries: 5)!, TryFeedback.says - 1, accuracy: 1e-9)
+        XCTAssertFalse(f.saysNoAnswer(at: at(5 + TryFeedback.says)))
+        XCTAssertNil(f.nextChange(at: at(5 + TryFeedback.says), tries: 5))
+        XCTAssertNil(TryFeedback().nextChange(at: t0, tries: 0))
+        XCTAssertEqual(f.ended(at: at(9)), f)
+    }
+
+    func testTheCardSaysTryingAndHowTheLastTryWent() {
+        let away = ConnectionState.unreachable(macName: "Mac", problem: ConnectionProblem(.timeout), attempt: 2, retryAt: t0)
+        let trying = OverlayText.of(away, mac: "Mac", switching: nil, restart: .idle, launch: .idle, canStart: true, canRestart: false, trying: true)
+        XCTAssertTrue(trying.busy)
+        XCTAssertTrue(trying.title.hasPrefix("Trying"))
+        let after = OverlayText.of(away, mac: "Mac", switching: nil, restart: .idle, launch: .idle, canStart: true, canRestart: false, triedJustNow: true)
+        XCTAssertFalse(after.busy)
+        XCTAssertTrue(after.start)
+        XCTAssertEqual(after.title, "Can't reach Mac")
+        XCTAssertTrue(after.note?.hasPrefix("Tried just now") == true)
+        XCTAssertNil(OverlayText.of(away, mac: "Mac", switching: nil, restart: .idle, launch: .idle, canStart: true, canRestart: false).note)
+    }
+
+    func testStartingAndRestartingAreBusyAndTheirFailuresShowInTheCard() {
+        let closed = ConnectionState.macClosed(macName: "Mac", canStart: true, declined: false, notAnswering: false)
+        let starting = OverlayText.of(closed, mac: "Mac", switching: nil, restart: .idle, launch: .asking(macName: "Mac"), canStart: true, canRestart: false)
+        XCTAssertTrue(starting.busy)
+        XCTAssertEqual(starting.title, "Starting MindWheel on Mac…")
+        let restarting = OverlayText.of(closed, mac: "Mac", switching: nil, restart: .restarting(macName: "Mac", since: t0), launch: .idle,
+                                        canStart: true, canRestart: false)
+        XCTAssertTrue(restarting.busy)
+        let failed = OverlayText.of(closed, mac: "Mac", switching: nil, restart: .failed(macName: "Mac", message: "It didn't restart."), launch: .idle,
+                                    canStart: true, canRestart: false, triedJustNow: true)
+        XCTAssertFalse(failed.busy)
+        XCTAssertEqual(failed.note, "It didn't restart.")
+        XCTAssertEqual(failed.title, "MindWheel is closed on Mac")
+        XCTAssertTrue(failed.start && failed.connect && !failed.restart)
+        let unsaved = OverlayText.of(closed, mac: "Mac", switching: nil, restart: .unsaved(macName: "Mac", reason: "An entry is being edited."),
+                                     launch: .idle, canStart: true, canRestart: false)
+        XCTAssertEqual(unsaved.note, "MindWheel didn't restart: An entry is being edited.")
+        let launchFailed = OverlayText.of(closed, mac: "Mac", switching: nil, restart: .idle, launch: .failed(macName: "Mac", result: .noAnswer),
+                                          canStart: true, canRestart: false)
+        XCTAssertEqual(launchFailed.note, LaunchResult.noAnswer.message("Mac"))
+        let stuck = OverlayText.of(.macClosed(macName: "Mac", canStart: true, declined: false, notAnswering: true), mac: "Mac", switching: nil,
+                                   restart: .idle, launch: .idle, canStart: true, canRestart: true)
+        XCTAssertTrue(stuck.start && stuck.restart)
+        XCTAssertEqual(OverlayText.of(.connecting(macName: "Mac", host: nil, attempt: 0, wasConnected: false), mac: "Mac", switching: nil,
+                                      restart: .idle, launch: .idle, canStart: false, canRestart: false, everConnected: true).title,
+                       "Reconnecting to Mac…")
+        XCTAssertTrue(OverlayText.of(away(), mac: "Mac", switching: InstanceSwitch(id: "w", name: "Work", since: t0), restart: .idle, launch: .idle,
+                                     canStart: false, canRestart: false).busy)
+    }
+
+    private func away() -> ConnectionState { .reconnecting(macName: "Mac", problem: ConnectionProblem(.dropped), attempt: 1, retryAt: t0, wasConnected: true) }
 }
 
 final class MacChoiceTests: XCTestCase {

@@ -8,8 +8,8 @@ struct PullRequestsView: View {
     @State private var tick = 0
 
     var body: some View {
-        Loading(trigger: tick) {
-            let d = try await app.workData("prs.list")
+        Loading(key: app.currentScope ?? "", trigger: tick) {
+            let d = try await app.scopedData("prs.list", key: "prs", field: "scope")
             return (open: d.objects("prs").map(PullRequest.parse), closed: d.objects("closed").map(PullRequest.parse))
         } content: { prs, _ in
             List {

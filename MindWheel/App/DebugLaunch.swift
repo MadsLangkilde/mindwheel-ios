@@ -96,6 +96,7 @@ enum DebugRoutes {
         case "othermindwheels": return .otherMindWheels()
         case "network": return .network
         case "factorysharing": return .factorySharing(id: arg ?? "f1", name: "Factory")
+        case "approvals": return .approvals()
         case "voicesettings": return .voiceSettings
         case "update": return .updateMindWheel
         case "newtask": return .newTask(factory: arg)

@@ -306,6 +306,7 @@ final class PhoneKeylessDevice: NSObject, KeylessDevice {
 
     private func playAll(_ buffers: [AVAudioPCMBuffer], id: String) {
         guard !buffers.isEmpty else { done(id); return }
+        events?.spokenTo(id, end: 0)
         for (i, b) in buffers.enumerated() {
             audio.schedule(b, done: i == buffers.count - 1 ? { [weak self] in self?.done(id) } : nil)
         }

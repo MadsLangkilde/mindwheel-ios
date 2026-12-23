@@ -219,7 +219,7 @@ struct MacMeetingView: View {
 
     private func loadEvents() async {
         do {
-            events = .loaded(try await app.runAction("calendar.upcoming", jsonOf(("days", 2))))
+            events = .loaded(try await app.runAction("calendar.upcoming", jsonOf(("days", 2), ("scope", app.currentScope))))
         } catch is CancellationError {
         } catch {
             if case .loaded = events {} else { events = .failed(error.userMessage) }

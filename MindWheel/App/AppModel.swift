@@ -5,7 +5,7 @@ import Observation
 import Speech
 import UIKit
 
-/// A message for the user, in the layout under the top bar; `route` is where `action` leads.
+/// A message for the user, in a snackbar from the bottom; `route` is where `action` leads.
 struct Notice: Equatable, Identifiable {
     var id = UUID()
     var text: String
@@ -118,6 +118,18 @@ final class AppModel {
     var homeEditing = false
     /// The brain's usage limits as the Mac last reported them; nil from a Mac without `usage.get`.
     private(set) var usage: Usage?
+    /// The snackbar that said a limit was reached: it goes when the limit lifts, if it still shows.
+    @ObservationIgnored private var limitNotice: UUID?
+    /// Claude's sign-in on the Mac as last heard, kept fresh by `claude.signIn.changed`; nil from a Mac without it.
+    private(set) var claudeSignIn: ClaudeSignIn?
+    /// This phone started a sign-in: its page opens once the Mac has it.
+    @ObservationIgnored private var signInPageWanted = false
+    /// The sign-in page shown over the app (`ClaudeSignInPresenter`), whose answer comes back to the phone.
+    private(set) var signInSheet: URL?
+    /// The sign-in that runs goes by the code to paste: asked for, or the phone couldn't listen for the answer.
+    private(set) var signInByCode = false
+    /// Listens for the sign-in page's answer while the page shows.
+    @ObservationIgnored private var signInListener: SignInCallbackServer?
     var assistantSession: String?
     /// Opened from a notice or notification: the root view moves there.
     var pendingRoute: Route?
@@ -235,6 +247,7 @@ final class AppModel {
             Task { await loadReviewCards() }
             Task { await registerPush() }
             Task { await loadUsage() }
+            Task { await loadClaudeSignIn() }
         }
         if !connected && wasConnected && voice.active { voice.end() }
         if connected != wasConnected { updates.connectionChanged(connected: connected, running: connection.lastHello?.appVersion) }
@@ -248,12 +261,18 @@ final class AppModel {
         assistantSession = nil
         reviewCards = []
         notice = nil
+        limitNotice = nil
         lastLoaded.clear()
         boards = [:]
         structure = AppStructure.default()
         factsToApprove = 0
         inboxCount = nil
         usage = nil
+        claudeSignIn = nil
+        signInPageWanted = false
+        signInByCode = false
+        signInSheet = nil
+        stopSignInListener()
         connectedOnce = false
         alwaysAllowMissing = false
         cache.instance = cacheInstance
@@ -363,10 +382,14 @@ final class AppModel {
     /// This Mac's open instance, for layouts kept per paired Mac instance.
     var layoutInstance: String? { cacheInstance }
 
-    /// Each mode's tabs: Home, the user's three places, More.
+    /// How wide the app's window is, for how many tabs fit on the tab bar; the main view keeps it up to date.
+    var windowWidth: CGFloat = 393
+
+    /// Each mode's tabs: Home, the user's places (as many as fit), More.
     func bar(_ mode: Mode) -> [PhonePlace] {
         _ = layoutsVersion
-        return TabLayout.bar(layouts.tabs(mode, instance: layoutInstance), mode: mode, sections: structure.sections(mode))
+        return TabLayout.bar(layouts.tabs(mode, instance: layoutInstance), mode: mode, sections: structure.sections(mode),
+                             fits: TabLayout.freeSlots(width: windowWidth))
     }
 
     func setTabs(_ mode: Mode, _ ids: [String]) { saveLayout(.tabs, mode, TabLayout.serialize(ids)) }
@@ -404,7 +427,7 @@ final class AppModel {
     }
 
     func loadBadgeCounts() async {
-        if let p = try? await PendingFacts.load({ m, q in try await self.call(m, q) }), p.supported { factsToApprove = p.entries.count }
+        if let p = try? await pendingFacts(), p.supported { factsToApprove = p.entries.count }
         if structure.sections(.plan).contains(where: { $0.id == "inbox" }),
            let r = try? await call("entries.list", jsonOf(("scope", currentScope), ("section", "inbox"), ("limit", 200))) {
             inboxCount = r.objects("entries").count
@@ -427,6 +450,17 @@ final class AppModel {
     }
 
     var scopes: [Scope] { connection.lastHello?.scopes ?? [] }
+
+    /// The scopes whose sessions, factories, pull requests and builds show in `currentScope`; nil shows everything.
+    var visibleScopes: Set<String>? { Scopes.visible(currentScope, in: connection.lastHello?.scopes) }
+
+    /// The Mac keeps lists to the scope asked for (Macs from 2026-12-23).
+    var macFiltersByScope: Bool { Scopes.filteredOnMac(scopes) }
+
+    /// `facts.pending` in the current scope.
+    func pendingFacts() async throws -> PendingFacts {
+        try await PendingFacts.load(scope: currentScope, visible: visibleScopes, macFilters: macFiltersByScope) { m, q in try await call(m, q) }
+    }
 
     var currentScopeTitle: String {
         guard let id = currentScope else { return "No project" }
@@ -459,7 +493,7 @@ final class AppModel {
 
     func dismissNotice() { notice = nil }
 
-    /// Something the user asked for didn't work: said under the top bar until dismissed or the next one.
+    /// Something the user asked for didn't work: said in a snackbar from the bottom, which goes by itself.
     func problem(_ text: String, action: String? = nil, route: Route? = nil) {
         notice = Notice(text: text, action: action, route: route, error: true)
     }
@@ -469,12 +503,13 @@ final class AppModel {
         if !error.isCancellation { problem(error.userMessage) }
     }
 
-    /// A message that wasn't sent: a usage limit says so in the layout (and the limit is asked for again), anything
-    /// else as "Not sent: …". Nothing for a send cancelled because its screen closed.
+    /// A message that wasn't sent, said in a snackbar: a reached usage limit (and the limit is asked for again),
+    /// anything else as "Not sent: …". Nothing for a send cancelled because its screen closed.
     func notSent(_ error: Error) {
         if error.isCancellation { return }
         if let r = error as? RemoteError, r.code == "limited" {
-            show(r.userMessage, error: true)
+            show(r.userMessage)
+            limitNotice = notice?.id
             Task { await loadUsage() }
         } else {
             problem("Not sent: \(error.userMessage)")
@@ -526,12 +561,16 @@ final class AppModel {
     /// messages, starts) made while the phone reconnects queue and go out, once each and in order, when it is back.
     private func send(_ method: String, _ params: JSONObject, timeout: TimeInterval) async throws -> JSONObject {
         let write = CachePolicy.changes(CacheKey(method, params))
+        let target = ServerTag.of(connection.active)
         if !connection.rpc.isOpen {
             let ok = write ? await connection.awaitConnectedForWrite() : await connection.awaitConnected(timeout: 8)
             if !ok {
                 let name = connection.pairedMacName ?? "the Mac"
                 throw RemoteError(ErrorCode.offline, "Can't reach \(name) right now. Check the connection and try again.")
             }
+        }
+        if let target, !ServerTag.same(target, ServerTag.of(connection.active)) {
+            throw RemoteError(ServerTag.switchedCode, "Not sent: the phone switched to another MindWheel meanwhile.")
         }
         do {
             if write { return try await connection.rpc.call(method, params, timeout: timeout) }
@@ -558,17 +597,24 @@ final class AppModel {
         try await actions.run(name, params)
     }
 
-    /// Runs an action; when it fails, says why under the top bar.
+    /// Runs an action; when it fails, says why in a snackbar.
     @discardableResult
     func runAndReport(_ name: String, _ params: JSONObject = JSONObject()) async -> ActionOutcome? {
         do {
             let o = try await actions.run(name, params)
-            if o.status == .failed { problem(o.speech.isEmpty ? "That didn't work." : o.speech) }
+            if o.status == .failed, !sessionGone(name, params, SessionGone.of(o)) { problem(o.speech.isEmpty ? "That didn't work." : o.speech) }
             return o
         } catch {
-            problem(error)
+            if !sessionGone(name, params, SessionGone.of(error)) { problem(error) }
             return nil
         }
+    }
+
+    /// A session action that failed because the Mac no longer has the session: marked gone, and nothing to report.
+    private func sessionGone(_ name: String, _ params: JSONObject, _ gone: Bool) -> Bool {
+        guard gone, name.hasPrefix("session."), let id = params.string("id") else { return false }
+        SessionArchive.shared.markGone(id)
+        return true
     }
 
     /// `actions.list`, kept until the connection changes.
@@ -594,8 +640,129 @@ final class AppModel {
 
     func loadUsage() async {
         guard let r = try? await call("usage.get") else { return }
-        usage = Usage.parse(r)
+        heardUsage(Usage.parse(r))
     }
+
+    /// New usage from the Mac. A limit just reached is said once in a snackbar (which limit, until when); the snackbar
+    /// goes when the limit lifts, if it still shows.
+    private func heardUsage(_ u: Usage) {
+        let was = usage?.limited == true
+        usage = u
+        if u.limited && !was && limitNotice == nil {
+            let b = u.banner() ?? (heading: "\(u.brain)'s limit is reached", text: "")
+            show([b.heading, b.text].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: ". "))
+            limitNotice = notice?.id
+        } else if !u.limited {
+            if let l = limitNotice, notice?.id == l { dismissNotice() }
+            limitNotice = nil
+        }
+    }
+
+    func loadClaudeSignIn() async {
+        guard features.contains(MacFeature.claudeSignIn) else {
+            claudeSignIn = nil
+            return
+        }
+        guard let r = try? await call("claude.signIn.get") else { return }
+        heardClaudeSignIn(ClaudeSignIn.parse(r))
+    }
+
+    /// New sign-in state from the Mac. Sessions starting to wait for it are said once in a snackbar; a sign-in that
+    /// worked is said in one too, and put away on the Mac. A sign-in this phone started opens its page once known:
+    /// over the app when its answer can come back to the phone, else in the browser with the code to paste.
+    private func heardClaudeSignIn(_ s: ClaudeSignIn) {
+        let was = claudeSignIn
+        claudeSignIn = s
+        if s.phase == .done, was?.phase != .done {
+            signInPageWanted = false
+            show(s.doneLine())
+            Task { _ = try? await call("claude.signIn.dismiss") }
+        } else if s.needed, let was, !was.needed {
+            show("\(s.headline): sessions wait until you do. Home has the sign-in.")
+        }
+        if s.phase == .waitingForCode, signInPageWanted {
+            signInPageWanted = false
+            Task { await openSignInPage(s) }
+        }
+        if !s.running {
+            signInPageWanted = false
+            signInByCode = false
+            signInSheet = nil
+            stopSignInListener()
+        }
+    }
+
+    /// Opens the page to sign in on: over the app, listening on its port for the answer, when the Mac gives it and
+    /// the port can be taken; else (or `codePage`) the page that shows a code, in the browser.
+    func openSignInPage(_ s: ClaudeSignIn, codePage: Bool = false) async {
+        if !codePage, let page = s.browserURL, await listenForSignIn(s) {
+            signInSheet = page
+            return
+        }
+        stopSignInListener()
+        signInByCode = true
+        if let url = s.url { UIApplication.shared.open(url) }
+    }
+
+    private func listenForSignIn(_ s: ClaudeSignIn) async -> Bool {
+        guard let port = s.callbackPort, let state = s.state else { return false }
+        if let l = signInListener, l.isListening, l.port == port, l.state == state { return true }
+        stopSignInListener()
+        let listener = SignInCallbackServer(port: port, state: state) { [weak self] query in
+            Task { @MainActor in self?.signInAnswered(query) }
+        }
+        guard await listener.start() else { return false }
+        signInListener = listener
+        return true
+    }
+
+    private func stopSignInListener() {
+        signInListener?.stop()
+        signInListener = nil
+    }
+
+    /// The page's answer reached the phone: the Mac's `claude auth login` gets it, and says how it went.
+    private func signInAnswered(_ query: String) {
+        signInListener = nil
+        if var s = claudeSignIn, s.running {
+            s.phase = .finishing
+            claudeSignIn = s
+        }
+        signInCall("claude.signIn.callback", jsonOf(("query", query))) { [weak self] in
+            Task { await self?.loadClaudeSignIn() }
+        }
+    }
+
+    /// The page over the app closed: sent on to the app by the answer, or closed by the user.
+    func signInSheetEnded() { signInSheet = nil }
+
+    private func signInCall(_ method: String, _ params: JSONObject = JSONObject(), failed: @escaping () -> Void = {}) {
+        Task {
+            do {
+                heardClaudeSignIn(ClaudeSignIn.parse(try await call(method, params, timeout: 60)))
+            } catch {
+                failed()
+                problem(error)
+            }
+        }
+    }
+
+    /// Starts `claude auth login` on the Mac; its page opens in the browser when it is ready.
+    func startClaudeSignIn() {
+        signInPageWanted = true
+        signInByCode = false
+        signInCall("claude.signIn.start") { [weak self] in self?.signInPageWanted = false }
+    }
+
+    func sendClaudeSignInCode(_ code: String) { signInCall("claude.signIn.code", jsonOf(("code", code))) }
+
+    func cancelClaudeSignIn() {
+        signInPageWanted = false
+        stopSignInListener()
+        signInCall("claude.signIn.cancel")
+    }
+
+    func checkClaudeSignIn() { signInCall("claude.signIn.check") }
 
     func dropReviewCard(_ id: String) { reviewCards.removeAll { $0.text("id") == id } }
 
@@ -608,7 +775,9 @@ final class AppModel {
         case "index.changed":
             refreshSoon()
         case "usage.changed":
-            usage = Usage.parse(data)
+            heardUsage(Usage.parse(data))
+        case "claude.signIn.changed":
+            heardClaudeSignIn(ClaudeSignIn.parse(data))
         case "app.update.progress":
             updates.event(data)
         case "projects.changed":
@@ -631,13 +800,16 @@ final class AppModel {
                 default: break
                 }
             }
-            notifyIfInBackground(title: "New build to test", body: data.string("title") ?? "", route: "test")
+            let shown = Scopes.shows(visibleScopes, data.string("scope"), unscoped: true)
+            if shown { notifyIfInBackground(title: "New build to test", body: data.string("title") ?? "", route: "test") }
             if let d = Delivery.parse(data), TestBuilds.shared.arrived(self, d) { break }
-            show("New \(data.string("kind") == "preview" ? "preview" : "build") to test: \(data.string("title") ?? "")", action: "Open Test", route: .test)
+            if shown { show("New \(data.string("kind") == "preview" ? "preview" : "build") to test: \(data.string("title") ?? "")", action: "Open Test", route: .test) }
         case "test.removed":
             if let id = data.text("id") { TestBuilds.shared.removed(id) }
         case "factory.changed" where data.int("questions").map({ $0 > 0 }) ?? false:
-            notifyIfInBackground(title: "A factory needs you", body: "It has a question.", route: "factories")
+            if data["scopes"] == nil || Scopes.showsAny(visibleScopes, data.strings("scopes")) {
+                notifyIfInBackground(title: "A factory needs you", body: "It has a question.", route: "factories")
+            }
         default:
             if name.hasPrefix("voice.") { voice.onEvent(name, data) }
         }

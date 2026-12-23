@@ -228,6 +228,20 @@ public enum NotificationRoute {
         default: return nil
         }
     }
+
+    /// Which paired MindWheel sent it (`mindwheel`, its id: the first 16 hex digits of its fingerprint), when that
+    /// isn't the one the phone is on; nil from older Macs or for the one in use.
+    public static func otherMindWheel(_ info: [AnyHashable: Any], in pairings: Pairings) -> StoredPairing? {
+        guard let id = (info["mindwheel"] as? String)?.lowercased(), id.count >= 16 else { return nil }
+        guard let mac = pairings.macs.first(where: { MindWheelLink.idOf($0.fingerprint) == id }) else { return nil }
+        return pairings.active?.isMac(mac.fingerprint) == true ? nil : mac
+    }
+
+    /// The scope to switch to before opening it: its `scope`, when the one the phone shows doesn't show it.
+    public static func scope(_ info: [AnyHashable: Any], visible: Set<String>?) -> String? {
+        guard let s = info["scope"] as? String, !s.isEmpty, !Scopes.shows(visible, s) else { return nil }
+        return s
+    }
 }
 
 /// APNs environment for the device token, from how the app was signed.

@@ -30,15 +30,21 @@ public enum BuildTargetLine {
     }
 }
 
-/// A target's builds besides the one its card shows: newest first, folded under "Older builds · n".
+/// A target's builds besides the one its card shows, newest first: Test lists them under "Previous builds · n".
 public enum OlderBuilds {
-    public static func title(_ count: Int) -> String { "Older builds · \(count)" }
+    public static func title(_ count: Int) -> String { "Previous builds · \(count)" }
+
+    /// Test's Previous builds, to install again: every offered target's older builds in their order, then builds of
+    /// targets it no longer offers.
+    public static func previous(targets: [String], older: [String: [Delivery]], earlier: [Delivery]) -> [Delivery] {
+        targets.flatMap { older[$0] ?? [] } + earlier
+    }
 
     public static func of(target: String, deliveries: [Delivery], shown: String?) -> [Delivery] {
         deliveries.filter { $0.target == target && $0.id != shown }
             .sorted { ($0.created ?? 0, $0.number ?? 0) > ($1.created ?? 0, $1.number ?? 0) }
     }
 
-    /// What "Delete older builds" removes: everything but builds still building (stop those first).
+    /// What "Delete these builds" removes: everything but builds still building (stop those first).
     public static func deletable(_ builds: [Delivery]) -> [Delivery] { builds.filter { !$0.isBuilding } }
 }

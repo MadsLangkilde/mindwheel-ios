@@ -107,7 +107,7 @@ struct TileFeeds {
         let d = data
         switch id {
         case .needsYou: return needsYou(d)
-        case .ask: return TileFeed(number: "Ask", label: "Type or talk", empty: "")
+        case .ask: return TileFeed(number: "Ask", label: "Tap to ask", empty: "")
         case .usage: return usage
         case .connection: return connection
         case .statistics: return statistics(d)

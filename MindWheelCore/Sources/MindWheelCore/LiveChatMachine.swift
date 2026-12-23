@@ -56,14 +56,14 @@ public final class Acknowledgements {
 
     public static let waitingPhrases: [LiveLanguage: [String]] = [
         .en: [
-            "I'll get to that when it's done with the current one.",
-            "Noted. That comes next, once the current one is done.",
-            "Got it. That waits until the current one is finished.",
+            "I'll get to that as soon as I've finished this.",
+            "Noted. I'll do that right after what I'm on now.",
+            "Got it. That's next, once I'm done with this.",
         ],
         .da: [
-            "Det tager jeg, når den er færdig med det nuværende.",
-            "Noteret. Det kommer bagefter, når det nuværende er færdigt.",
-            "Modtaget. Det venter, til det nuværende er færdigt.",
+            "Det tager jeg, så snart jeg er færdig med det her.",
+            "Noteret. Det gør jeg lige efter det, jeg er i gang med.",
+            "Modtaget. Det er det næste, når jeg er færdig med det her.",
         ],
     ]
 }

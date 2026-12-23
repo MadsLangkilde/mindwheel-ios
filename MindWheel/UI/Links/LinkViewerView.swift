@@ -128,6 +128,7 @@ struct LinkViewerView: View {
     var start = 0
     @State private var loaded: Loaded?
     @State private var error: String?
+    @State private var gone = false
     @State private var sending = false
     @State private var wanted: String?
     @State private var asked = false
@@ -152,6 +153,8 @@ struct LinkViewerView: View {
                                canChoose: { o in loaded.answerable && app.sendLock == nil && (trailing?.options.contains(o) ?? false) },
                                choose: { o in if let t = trailing { Task { await send(t.answer([o])) } } })
                 }
+            } else if gone {
+                List { ListEmptyState(text: "This session is gone: it was deleted on the Mac.", systemImage: "archivebox") }
             } else if let error {
                 List { ErrorRetry(message: error) { Task { await load() } } }
             } else {
@@ -190,7 +193,11 @@ struct LinkViewerView: View {
             error = nil
         } catch is CancellationError {
         } catch {
-            if loaded == nil { self.error = error.userMessage }
+            if SessionArchive.shared.goneIf(session, error) {
+                gone = true
+            } else if loaded == nil {
+                self.error = error.userMessage
+            }
         }
     }
 
@@ -201,7 +208,7 @@ struct LinkViewerView: View {
             _ = try await app.call("session.send", jsonOf(("id", session), ("text", text)))
             dismiss()
         } catch {
-            app.problem(error)
+            if !SessionArchive.shared.goneIf(session, error) { app.problem(error) }
         }
     }
 }

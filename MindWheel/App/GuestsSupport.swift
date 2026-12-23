@@ -115,6 +115,19 @@ extension AppModel {
             guard let self else { return }
             for await (name, _) in self.events.stream() where name == "network.changed" { await self.joinRequestsChanged() }
         }
+        Task { [weak self] in
+            guard let self else { return }
+            for await (name, data) in self.events.stream() where name == TaskRequests.changed && data.string("status") == "pending" {
+                await self.taskRequested(data.text("id"))
+            }
+        }
+    }
+
+    /// Someone asked to add tasks to one of the user's factories: say so, with Open, when the phone may decide it.
+    private func taskRequested(_ id: String?) async {
+        guard let id, let o = try? await call("factory.requests", TaskRequests.listParams(pendingOnly: true)),
+              let r = TaskRequest.list(o).first(where: { $0.id == id && $0.canDecide }) else { return }
+        show(r.headline, action: "Open", route: .approvals())
     }
 
     private func joinRequestsChanged() async {

@@ -8,16 +8,54 @@ import SwiftUI
 final class SessionArchive {
     static let shared = SessionArchive()
     var overrides: [String: Bool] = [:]
+    /// Sessions the Mac no longer has (deleted there, or not brought back): they stay out of the lists, nothing asks
+    /// about them, and their screens leave the back stacks (`NavState.dropSessions`).
+    private(set) var gone: Set<String> = []
 
-    func toggle(_ app: AppModel, id: String, archive: Bool) {
+    func markGone(_ id: String) {
+        overrides[id] = nil
+        gone.insert(id)
+    }
+
+    /// Marks `id` gone when `error` is the Mac saying it has no such session (`SessionGone`); true when it was.
+    @discardableResult
+    func goneIf(_ id: String?, _ error: Error) -> Bool {
+        guard let id, SessionGone.of(error) else { return false }
+        markGone(id)
+        return true
+    }
+
+    /// Brings `id` out of the archive: `session.restore` (older Macs: `session.archive` with `archived: false`). One the
+    /// Mac no longer has is marked gone.
+    func restore(_ app: AppModel, id: String) async throws -> RestoreOutcome {
+        overrides[id] = false
+        do {
+            let outcome: RestoreOutcome
+            do {
+                outcome = RestoreOutcome.parse(try await app.call("session.restore", jsonOf(("id", id))))
+            } catch let e as RemoteError where e.code == ErrorCode.unknownMethod {
+                _ = try await app.call("session.archive", jsonOf(("id", id), ("archived", false)))
+                outcome = .restored(nil)
+            }
+            if case .gone = outcome { markGone(id) }
+            return outcome
+        } catch {
+            overrides[id] = nil
+            goneIf(id, error)
+            throw error
+        }
+    }
+
+    func toggle(_ app: AppModel, id: String, archive: Bool, incognito: Bool = false) {
         overrides[id] = archive
         Task {
             do {
                 _ = try await app.call("session.archive", jsonOf(("id", id), ("archived", archive)))
+                if archive && incognito { markGone(id) }
                 app.bumpRefresh()
             } catch {
                 overrides[id] = nil
-                app.problem(error)
+                if !goneIf(id, error) { app.problem(error) }
             }
         }
     }
@@ -46,8 +84,8 @@ struct SessionsView: View {
 
     var body: some View {
         Loading(key: "\(space)#\(filter ?? "")#\(app.currentScope ?? "")", trigger: tick, perf: "sessions list") {
-            async let listed = app.call("sessions.list", jsonOf(("scope", build ? nil : app.currentScope), ("archived", true)))
-            async let found: JSONObject? = build && filter == nil ? (try? await app.workData("outside.list")) : nil
+            async let listed = app.call("sessions.list", jsonOf(("scope", app.currentScope), ("archived", true)))
+            async let found: JSONObject? = build && filter == nil ? (try? await app.scopedData("outside.list", key: "sessions", field: "scope")) : nil
             var factories: [Factory] = []
             if build && filter == nil, let r = try? await app.workData("factories.status", jsonOf(("scope", app.currentScope))) {
                 factories = r.objects("factories").map(Factory.parse)
@@ -70,7 +108,8 @@ struct SessionsView: View {
 
     @ViewBuilder
     private func list(_ load: SessionsLoad) -> some View {
-        let sessions = SessionGroups.withOverrides(load.sessions.filter { !gone.contains($0.id) }, SessionArchive.shared.overrides)
+        let sessions = SessionGroups.withOverrides(load.sessions.filter { !gone.contains($0.id) && !SessionArchive.shared.gone.contains($0.id) },
+                                                   SessionArchive.shared.overrides)
         let scopes = app.scopes.map { ($0.id, Scopes.label($0)) }
         let inSpace = sessions.filter { ($0.space == "build") == build && $0.role != "overseer" && !$0.archived }
         let q = search.trimmingCharacters(in: .whitespaces)
@@ -252,7 +291,7 @@ struct SessionsView: View {
     private func archiveTitle(_ s: SessionInfo) -> String { s.archived ? "Unarchive" : s.incognito ? "Delete" : "Archive" }
 
     private func toggleArchive(_ s: SessionInfo) {
-        if s.archived { restoring = s } else { SessionArchive.shared.toggle(app, id: s.id, archive: true) }
+        if s.archived { restoring = s } else { SessionArchive.shared.toggle(app, id: s.id, archive: true, incognito: s.incognito) }
     }
 
     private func open(_ s: SessionInfo) {
@@ -277,19 +316,10 @@ struct SessionsView: View {
     /// `session.restore` brings it back (older Macs: `session.archive` with `archived: false`). A session opens; one
     /// the Mac no longer has leaves the list, saying why.
     private func restore(_ s: SessionInfo) {
-        SessionArchive.shared.overrides[s.id] = false
         Task {
             do {
-                let outcome: RestoreOutcome
-                do {
-                    outcome = RestoreOutcome.parse(try await app.call("session.restore", jsonOf(("id", s.id))))
-                } catch let e as RemoteError where e.code == ErrorCode.unknownMethod {
-                    _ = try await app.call("session.archive", jsonOf(("id", s.id), ("archived", false)))
-                    outcome = .restored(nil)
-                }
-                switch outcome {
+                switch try await SessionArchive.shared.restore(app, id: s.id) {
                 case .gone(let message):
-                    SessionArchive.shared.overrides[s.id] = nil
                     gone.insert(s.id)
                     app.problem(message)
                 case .restored(let back):
@@ -297,8 +327,7 @@ struct SessionsView: View {
                     if !s.isLink { navigate(.sessionChat(id: s.id, title: back?.title ?? s.title)) }
                 }
             } catch {
-                SessionArchive.shared.overrides[s.id] = nil
-                app.problem(error)
+                if !SessionGone.of(error) { app.problem(error) }
             }
         }
     }

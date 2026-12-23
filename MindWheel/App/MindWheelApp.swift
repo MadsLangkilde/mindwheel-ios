@@ -12,6 +12,7 @@ struct MindWheelApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(ClaudeSignInPresenter())
                 .debugWidth()
                 .environment(app)
                 .tint(Brand.accent)
@@ -34,6 +35,7 @@ struct MindWheelApp: App {
 extension AppModel {
     /// A `kb://pair?…` link opened from the camera or another app goes to pairing with the invite filled in.
     func openURL(_ url: URL) {
+        if SignInCallback.isReturn(url) { return }
         if PairingInvite.parse(url.absoluteString) != nil { pendingInvite = url.absoluteString }
         if url.scheme?.lowercased() == "mindwheel" { pendingRoute = .otherMindWheels(invite: url.absoluteString) }
     }

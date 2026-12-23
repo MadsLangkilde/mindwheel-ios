@@ -65,6 +65,7 @@ struct ScreenView: View {
         case .guestFactory(let mindwheel, let factory, let name): GuestFactoryView(mindwheel: mindwheel, factory: factory, name: name)
         case .network: NetworkView()
         case .factorySharing(let id, let name): FactorySharingView(id: id, name: name)
+        case .approvals(let factory, let name): ApprovalsView(factory: factory, name: name)
         case .diagram(let title, let source): DiagramView(title: title, source: source)
         case .voiceSettings: VoiceSettingsView()
         case .updateMindWheel: UpdateMindWheelView()

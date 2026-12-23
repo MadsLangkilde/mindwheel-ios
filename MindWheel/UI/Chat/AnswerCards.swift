@@ -57,7 +57,7 @@ struct QuestionAnswerCard: View {
 
 /// A session asks whether to move its work item on the board (`trackerAsk`), laid out calmly: "Move #N on the board?"
 /// with an X that closes it, the item and what happened, then Move to <column> (or Set to <state>), Another column or
-/// state…, Leave It, and a small Remember row. Answered with `session.tracker`.
+/// state…, Leave It, and a small Remember row. Answered with the `session.tracker` action.
 struct TrackerAskCard: View {
     @Environment(AppModel.self) private var app
     @Environment(\.modeFill) private var fill
@@ -166,11 +166,13 @@ struct TrackerAskCard: View {
         Task {
             do {
                 let params = dismiss ? TrackerAsk.dismiss(session: session) : TrackerAsk.params(session: session, target: target, choice: choice, ask: ask)
-                _ = try await app.call("session.tracker", params)
-                await answered()
-                app.bumpRefresh()
-            } catch let e as RemoteError where e.isUnknownMethod {
-                app.problem("Update MindWheel on the Mac to answer this here.")
+                let o = try await app.runAction("session.tracker", params)
+                if o.ok {
+                    await answered()
+                    app.bumpRefresh()
+                } else {
+                    app.problem(o.speech.isEmpty ? "The board wasn't changed." : o.speech)
+                }
             } catch {
                 app.notSent(error)
             }

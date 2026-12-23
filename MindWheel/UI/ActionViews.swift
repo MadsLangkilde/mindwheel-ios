@@ -218,13 +218,25 @@ struct ActionDataView: View {
     let area: String
     let about: String
 
+    /// Reminders keep to the current scope (`ScopedReminders`).
+    private var reminders: Bool { action == "reminders.list" }
+
+    private func load() async throws -> ActionOutcome {
+        guard reminders else { return try await app.runAction(action, JSONObject()) }
+        let visible = app.visibleScopes
+        return ScopedReminders.keep(try await app.runAction(action, jsonOf(("scope", app.currentScope))), visible: visible)
+    }
+
     var body: some View {
         Loading(key: "\(action)#\(app.currentScope ?? "")") {
-            try await app.runAction(action, JSONObject())
+            try await load()
         } content: { o, _ in
             List {
                 Section {
                     Text(about).foregroundStyle(.secondary)
+                    if reminders, let elsewhere = ScopedReminders.elsewhere(app.currentScope, scopes: app.connection.lastHello?.scopes) {
+                        Text("Reminders of no scope show in \(elsewhere).").font(.footnote).foregroundStyle(.secondary)
+                    }
                     Button { navigate(.allActions(area: area)) } label: { Label("\(area) actions", icon: "bolt") }
                 }
                 if !o.ok { Section { Label(o.speech, icon: "exclamationmark.triangle").foregroundStyle(Brand.error) } }

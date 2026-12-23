@@ -121,6 +121,8 @@ public struct SessionInfo: Equatable, Sendable, Identifiable, Hashable {
     public var connectionLost: Bool = false
     /// Its last error can be tried again with `session.retry`.
     public var canRetry: Bool = false
+    /// Its turn failed because Claude isn't signed in on the Mac; it carries on by itself once signed in.
+    public var needsSignIn: Bool = false
     /// The repository it works in that isn't a project in MindWheel, offered to add (`session.folder`).
     public var foreignFolder: String?
     /// It carries on a session started outside MindWheel: `together` or `takeOver`.
@@ -207,6 +209,7 @@ public struct SessionInfo: Equatable, Sendable, Identifiable, Hashable {
         s.progress = SessionProgress.parse(o.obj("progress"))
         s.connectionLost = o.bool("connectionLost") == true
         s.canRetry = o.bool("canRetry") == true
+        s.needsSignIn = o.bool("needsSignIn") == true
         s.foreignFolder = o.string("foreignFolder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         s.carry = o.string("carry")
         s.question = SessionQuestion.parse(o.obj("question"))

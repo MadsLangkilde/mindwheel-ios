@@ -29,18 +29,18 @@ final class WorkTabState {
 
     func load(_ app: AppModel) async {
         let scope = app.currentScope
-        async let r = try? app.runAction("prs.reviews")
-        async let p = try? app.workData("prs.list")
+        async let r = try? app.scopedData("prs.reviews", key: "reviews", field: "project")
+        async let p = try? app.scopedData("prs.list", key: "prs", field: "scope")
         async let m = try? app.call("tracker.items", jsonOf(("scope", scope), ("mine", true)))
         async let b = try? app.call("tracker.items", jsonOf(("scope", scope), ("mine", false)))
         async let t = try? TestBuilds.shared.status(app, scope: scope)
         let (rv, pr, mine, all, builds) = await (r, p, m, b, t)
-        reviews = rv.flatMap { $0.status == .done ? $0.data.objects("reviews").count : nil }
+        reviews = rv?.objects("reviews").count
         myPRs = pr?.objects("prs").count
         myItems = mine?.objects("items").count
         backlog = all?.objects("items").count
         buildsKnown = builds != nil
-        latest = TestBuilds.shared.deliveries(scope: scope).first
+        latest = TestBuilds.shared.deliveries(visible: app.visibleScopes).first
     }
 
     var tiles: [StripTile] {

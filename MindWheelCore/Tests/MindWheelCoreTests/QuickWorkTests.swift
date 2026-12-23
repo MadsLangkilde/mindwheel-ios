@@ -114,6 +114,15 @@ final class FactoryQueueTests: XCTestCase {
      ]}
     """#)!)
 
+    func testStartingIsReadFromUpNextCardsAndMissingMeansNot() {
+        let b = FactoryBoard.parse(parseJSONObject(#"""
+        {"factory": {"id": "f1"}, "lanes": [{"id": "upNext", "cards": [
+          {"workItem": 8, "title": "Next", "kind": "next", "lane": "upNext", "starting": true},
+          {"workItem": 9, "title": "From an older Mac", "kind": "next", "lane": "upNext"}]}]}
+        """#)!)
+        XCTAssertEqual(b.lane("upNext")?.cards.map(\.starting), [true, false])
+    }
+
     func testQueuedIsReadFromUpNextCards() {
         XCTAssertEqual(board.lane("upNext")?.cards.map(\.queued), [true, false, false])
     }

@@ -121,25 +121,30 @@ public struct AccessRule: Equatable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// A factory's sharing on the phone's own Mac (`factory.sharing.get`).
+/// A factory's sharing on the phone's own Mac (`factory.sharing.get`). `adding` is nil from Macs without `approvals`;
+/// it is sent back only when the Mac gave it, so an older Mac never gets it.
 public struct FactorySharing: Equatable, Sendable {
     public var visibility: String
     public var rules: [AccessRule]
     public var editable: [String]?
+    public var adding: FactoryAdding?
 
-    public init(visibility: String = "private", rules: [AccessRule] = [], editable: [String]? = nil) {
+    public init(visibility: String = "private", rules: [AccessRule] = [], editable: [String]? = nil, adding: FactoryAdding? = nil) {
         self.visibility = visibility
         self.rules = rules
         self.editable = editable
+        self.adding = adding
     }
 
     public var isOpen: Bool { visibility == "network" }
 
-    public var json: JSONObject { jsonOf(("visibility", visibility), ("rules", rules.map(\.json)), ("editable", editable)) }
+    public var json: JSONObject {
+        jsonOf(("visibility", visibility), ("rules", rules.map(\.json)), ("editable", editable), ("adding", adding?.json))
+    }
 
     public static func parse(_ o: JSONObject?) -> FactorySharing {
         FactorySharing(visibility: o.string("visibility") ?? "private", rules: o.objects("rules").compactMap(AccessRule.parse),
-                       editable: o?["editable"]?.array != nil ? o.strings("editable") : nil)
+                       editable: o?["editable"]?.array != nil ? o.strings("editable") : nil, adding: FactoryAdding.parse(o.obj("adding")))
     }
 }
 
@@ -168,6 +173,7 @@ public struct NetworkInfo: Equatable, Sendable {
         public var connected: [String]
         public var words: String
         public var teams: [String]
+        public var role: MemberRole = .member
     }
 
     public struct Request: Equatable, Sendable, Identifiable, Hashable {
@@ -188,6 +194,10 @@ public struct NetworkInfo: Equatable, Sendable {
     public var joiningChoices: [(id: String, title: String)]
     public var people: [Person]
     public var requests: [Request]
+    /// Task requests waiting, on all factories; 0 from Macs without `approvals`.
+    public var pendingRequests: Int = 0
+    /// The Mac gives roles (`approvals`): the role picker shows.
+    public var hasRoles: Bool = false
 
     public var isOn: Bool { joining != "off" }
 
@@ -195,6 +205,7 @@ public struct NetworkInfo: Equatable, Sendable {
         a.ownerName == b.ownerName && a.ownerWords == b.ownerWords && a.joining == b.joining && a.advertise == b.advertise
             && a.defaults == b.defaults && a.joiningChoices.map(\.id) == b.joiningChoices.map(\.id)
             && a.joiningChoices.map(\.title) == b.joiningChoices.map(\.title) && a.people == b.people && a.requests == b.requests
+            && a.pendingRequests == b.pendingRequests && a.hasRoles == b.hasRoles
     }
 
     public static func words(_ o: JSONObject?) -> String { o.string("words") ?? o.strings("words").joined(separator: " ") }
@@ -204,7 +215,7 @@ public struct NetworkInfo: Equatable, Sendable {
             guard let id = p.text("id") else { return nil }
             return Person(id: id, name: p.string("name") ?? "", email: p.string("email") ?? "", status: p.string("status") ?? "approved",
                           via: p.string("via") ?? "", devices: p.strings("devices"), connected: p.strings("connected"),
-                          words: words(p), teams: p.strings("teams"))
+                          words: words(p), teams: p.strings("teams"), role: p.string("role").flatMap(MemberRole.init(rawValue:)) ?? .member)
         }
     }
 
@@ -220,7 +231,8 @@ public struct NetworkInfo: Equatable, Sendable {
                 guard let id = r.text("id") else { return nil }
                 return Request(id: id, name: r.string("name") ?? "", email: r.string("email") ?? "", device: r.string("device") ?? "",
                                words: words(r), waiting: r.bool("waiting") ?? false, teams: r.strings("teams"))
-            })
+            },
+            pendingRequests: o.int("pendingRequests") ?? 0, hasRoles: o["memberRoles"] != nil)
     }
 }
 
@@ -239,9 +251,16 @@ public struct SharedFactory: Equatable, Sendable, Identifiable, Hashable {
     public var running: Bool
     public var can: Set<FactoryPermission>
     public var questions: [Question]
+    /// How the phone may add tasks to it; nil from Macs without `approvals`, which take none from guests.
+    public var adding: TaskAdding? = nil
+    /// The phone's requests on it that wait, and for an admin everyone's.
+    public var requestsPending: Int = 0
 
     public var role: String { FactoryRole.label(can) }
     public func may(_ p: FactoryPermission) -> Bool { can.contains(p) }
+
+    /// Add tasks shows only when the owner lets the phone add, directly or for approval.
+    public var mayAdd: Bool { adding == .direct || adding == .approval }
 
     public var statusTitle: String {
         switch status {
@@ -258,7 +277,8 @@ public struct SharedFactory: Equatable, Sendable, Identifiable, Hashable {
                              questions: o.objects("questions").compactMap { q in
                                  guard let qid = q.text("id") else { return nil }
                                  return Question(id: qid, text: q.string("text") ?? "", options: q.strings("options"), workItem: q.int("workItem"))
-                             })
+                             },
+                             adding: o.string("adding").flatMap(TaskAdding.init(rawValue:)), requestsPending: o.int("requestsPending") ?? 0)
     }
 }
 

@@ -42,13 +42,14 @@ final class TestBuilds {
         sourcesCache = [:]
     }
 
-    func deliveries(scope: String?) -> [Delivery] { list.of(scope: scope).filter(\.isForThisPhone) }
+    /// The builds of the scopes `visible` shows (`AppModel.visibleScopes`) that this phone can open.
+    func deliveries(visible: Set<String>?) -> [Delivery] { list.of(visible: visible).filter(\.isForThisPhone) }
 
     /// `test.status` for `scope`: the Mac's list stands, and a build it doesn't list as building any more stops starting.
     func status(_ app: AppModel, scope: String?) async throws -> JSONObject {
         follow(app)
         let r = try await app.call("test.status", jsonOf(("scope", scope)))
-        list.replaceScope(scope, r.objects("deliveries").compactMap(Delivery.parse))
+        list.replaceShown(covers: TestTarget.covers(r, scope: scope), r.objects("deliveries").compactMap(Delivery.parse))
         let stale = BuildsStarting.stale(asked: askedAt, building: TestTarget.building(r), macSaysStates: TestTarget.saysStates(r))
         if !stale.isEmpty {
             stale.forEach { askedAt[$0] = nil }
@@ -112,7 +113,7 @@ final class TestBuilds {
         askedAt[target.id] = asked
         starting.insert(target.id)
         problems[target.id] = nil
-        let latestThen = BuildProgress.latest(target.id, list.of(scope: scope))
+        let latestThen = BuildProgress.latest(target.id, list.of(visible: app.visibleScopes))
         func noBuild(_ why: String) { problems[target.id] = BuildProblem.of(why, latest: latestThen) }
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -125,7 +126,7 @@ final class TestBuilds {
                 return try await app.call(m, p, timeout: TestBuilds.buildTimeout)
             }, ask: { q in await app.confirmations.ask(q) })
             do {
-                let o = try await runner.run("test.deliver", jsonOf(("target", target.id), ("scope", scope), ("session", session)))
+                let o = try await runner.run("test.deliver", jsonOf(("target", target.id), ("scope", target.scope ?? scope), ("session", session)))
                 let failed = o.data.string("state") == "failed"
                 if o.status == .failed && o.data.text("id") == nil { noBuild(o.speech.isEmpty ? "Building \(target.title) didn't work." : o.speech) }
                 if o.ok, !failed, let d = Delivery.parse(o.data), case .installLink(let u) = d.action, UIApplication.shared.applicationState == .active {

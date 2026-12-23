@@ -108,10 +108,20 @@ public struct GuestWelcome: Equatable, Sendable {
     public var ownerWords: String
     public var youAreOwner: Bool
     public var via: String
+    /// What the phone's user is there (`you.role`); nil from MindWheels without roles.
+    public var role: MemberRole? = nil
+
+    /// "you're a Member", "you're the owner".
+    public var roleLine: String? {
+        if youAreOwner { return "you're the owner" }
+        guard let role else { return nil }
+        return role == .admin ? "you're an Admin" : "you're a \(role.title)"
+    }
 
     public static func parse(_ o: JSONObject) -> GuestWelcome {
         GuestWelcome(ownerName: o.obj("owner").string("name") ?? "", ownerWords: NetworkInfo.words(o.obj("owner")),
-                     youAreOwner: o.obj("you").bool("owner") ?? false, via: o.obj("you").string("via") ?? "")
+                     youAreOwner: o.obj("you").bool("owner") ?? false, via: o.obj("you").string("via") ?? "",
+                     role: o.obj("you").string("role").flatMap(MemberRole.init(rawValue:)))
     }
 }
 
@@ -129,6 +139,8 @@ public final class GuestConnection {
     public private(set) var state: GuestState = .idle
     public private(set) var welcome: GuestWelcome?
     public private(set) var factories: [SharedFactory] = []
+    /// Bumps on `factory.requests.changed`: lists of task requests load again.
+    public private(set) var requestsTick = 0
 
     @ObservationIgnored private let signer: () -> PersonSigner?
     @ObservationIgnored private let deviceName: String
@@ -157,6 +169,7 @@ public final class GuestConnection {
             switch name {
             case "join.decided": Task { await self.apply(data) }
             case "factory.changed", "factories.changed": Task { await self.refresh() }
+            case TaskRequests.changed: Task { await self.requestsChanged() }
             default: break
             }
         }
@@ -194,7 +207,7 @@ public final class GuestConnection {
                 if !wanted || Task.isCancelled { return }
                 state = .failed("Lost the connection to \(link.name).")
             } else if !state.isFailed {
-                state = .failed(error?.userMessage ?? "Couldn't reach \(link.name). It may be off, asleep or on another network.")
+                state = .failed(error?.userMessage ?? "Couldn't reach \(link.shownName). It may be off, asleep or on another network.")
             }
             close()
             let wait = backoff.isEmpty ? 5 : backoff[min(attempt, backoff.count - 1)]
@@ -210,13 +223,13 @@ public final class GuestConnection {
         }
         let l = link
         guard await open(l) else {
-            state = .failed("Couldn't reach \(l.name). It may be off, asleep or on another network.")
+            state = .failed("Couldn't reach \(l.shownName). It may be off, asleep or on another network.")
             return
         }
         let challenge = try await rpc.call("join.challenge", JSONObject(), timeout: 8)
         if challenge.bool("joining") == false {
             wanted = false
-            state = .denied("\(challenge.obj("owner").string("name") ?? l.name) doesn't take other people's MindWheels now.")
+            state = .denied("\(challenge.obj("owner").string("name") ?? l.shownName) doesn't take other people's MindWheels now.")
             close()
             return
         }
@@ -236,9 +249,11 @@ public final class GuestConnection {
             welcome = w
             state = .admitted
             let owner = w.ownerName.trimmingCharacters(in: .whitespaces)
-            if link.invite != nil || (!owner.isEmpty && owner != link.owner) {
+            let title = MindWheelLink.titleOf(a.string("title")) ?? link.title
+            if link.invite != nil || (!owner.isEmpty && owner != link.owner) || title != link.title {
                 var next = link
                 next.invite = nil
+                next.title = title
                 if !owner.isEmpty { next.owner = owner }
                 link = next
                 onLinkChanged(next)
@@ -248,9 +263,14 @@ public final class GuestConnection {
             state = .pending(words: a.string("words") ?? "")
         default:
             wanted = false
-            state = .denied(a.string("message") ?? "\(link.name) didn't let you in.")
+            state = .denied(a.string("message") ?? "\(link.shownName) didn't let you in.")
             close()
         }
+    }
+
+    private func requestsChanged() async {
+        requestsTick += 1
+        await refresh()
     }
 
     public func refresh() async {

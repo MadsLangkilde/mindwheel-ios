@@ -52,7 +52,7 @@ public enum TileId: String, CaseIterable, Sendable, Hashable, Identifiable {
     public var about: String {
         switch self {
         case .needsYou: return "Questions and reviews that wait for you"
-        case .ask: return "Type or talk to start a question"
+        case .ask: return "The questions you asked lately; tap it to ask another"
         case .usage: return "How full the AI's limits are"
         case .connection: return "Whether the Mac is online, with retry"
         case .recentPlan: return "The Plan sessions you touched last"

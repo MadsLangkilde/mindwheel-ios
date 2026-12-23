@@ -87,6 +87,8 @@ public enum Route: Hashable, Sendable {
     case network
     /// On the phone's Mac: who else may see and use a factory.
     case factorySharing(id: String, name: String)
+    /// On the phone's Mac: task requests from others, all of them or one factory's, to approve or decline.
+    case approvals(factory: String? = nil, name: String? = nil)
     /// A Mermaid diagram on the whole screen, to zoom.
     case diagram(title: String, source: String)
     /// The Mac's voice providers and keys, and the phone's own voice options.

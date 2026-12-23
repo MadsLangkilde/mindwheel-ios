@@ -221,8 +221,8 @@ final class BuildProgressTests: XCTestCase {
         XCTAssertEqual(list.items.map(\.id), ["d2"])
 
         var scoped = DeliveryList([Delivery(id: "a", scope: "x", kind: "url", title: "a"), Delivery(id: "b", scope: "y", kind: "url", title: "b")])
-        scoped.replaceScope("x", [Delivery(id: "c", scope: "x", kind: "url", title: "c")])
+        scoped.replaceShown(covers: ["x"], [Delivery(id: "c", scope: "x", kind: "url", title: "c")])
         XCTAssertEqual(scoped.items.map(\.id), ["c", "b"])
-        XCTAssertEqual(scoped.of(scope: "y").map(\.id), ["b"])
+        XCTAssertEqual(scoped.of(visible: ["y"]).map(\.id), ["b"])
     }
 }

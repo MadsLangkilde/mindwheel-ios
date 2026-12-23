@@ -225,7 +225,7 @@ struct SessionNeedsYouCard: View {
                 withAnimation { gone = session.updated }
                 app.bumpRefresh()
             } catch {
-                app.notSent(error)
+                if !SessionArchive.shared.goneIf(session.id, error) { app.notSent(error) }
             }
             dismissing = false
         }
@@ -239,7 +239,7 @@ struct SessionNeedsYouCard: View {
                 withAnimation { gone = session.updated }
                 app.bumpRefresh()
             } catch {
-                app.notSent(error)
+                if !SessionArchive.shared.goneIf(session.id, error) { app.notSent(error) }
             }
             answering = nil
         }

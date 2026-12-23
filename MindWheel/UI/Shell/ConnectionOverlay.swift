@@ -1,16 +1,27 @@
 import MindWheelCore
 import SwiftUI
 
-/// While the Mac has been gone a while: a full-screen message over the screen, the one thing allowed to float, with
-/// large centred text, the pulse and the buttons. Everything under it stays exactly as it was (scroll, edit mode, text,
-/// sheets): its own buttons take taps, and nothing reaches the screen beneath. It fades away when the Mac is back.
+/// While the Mac has been gone a while: a full-screen message over the screen, with large centred text, the pulse and
+/// the buttons. Everything under it stays exactly as it was (scroll, edit mode, text, sheets): its own buttons take
+/// taps, nothing reaches the screen beneath, and back and the swipe back wait. It fades away when the Mac is back.
+/// What the user asks for shows at once: Retry says "Trying…" until that try is over (`TryFeedback`), then that it
+/// got no answer; starting and restarting MindWheel show a spinner, and the buttons wait; what failed is said in the
+/// card.
 struct ConnectionOverlay: View {
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var scheme
     @State private var why = false
+    @State private var feedback = TryFeedback()
+    @State private var now = Date()
+
+    private struct Tick: Equatable {
+        let feedback: TryFeedback
+        let tries: Int
+    }
 
     var body: some View {
+        let c = app.connection
         ZStack {
             if app.overlay.shown {
                 ZStack {
@@ -34,21 +45,11 @@ struct ConnectionOverlay: View {
             }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.26), value: app.overlay.shown)
+        .task(id: Tick(feedback: feedback, tries: c.tries)) { await followTry() }
+        .onChange(of: c.state.isConnected) { _, connected in if connected { feedback = TryFeedback() } }
     }
 
     private var mac: String { app.connection.state.macName ?? app.connection.pairedMacName ?? "the Mac" }
-
-    private var title: String {
-        let c = app.connection
-        if let s = c.switching { return "Switching to \(s.name)…" }
-        if case .restarting(let m, _) = c.restart { return "Restarting MindWheel on \(m)…" }
-        switch c.launch {
-        case .asking(let m), .starting(let m, _, _): return "Starting MindWheel on \(m)…"
-        default: break
-        }
-        if case .macClosed = c.state { return "MindWheel is closed on \(mac)" }
-        return OfflineOverlay.title(mac: mac, everConnected: app.connectedOnce)
-    }
 
     private var problem: ConnectionProblem? {
         switch app.connection.state {
@@ -57,38 +58,95 @@ struct ConnectionOverlay: View {
         }
     }
 
+    private var text: OverlayText {
+        let c = app.connection
+        return OverlayText.of(c.state, mac: mac, switching: c.switching, restart: c.restart, launch: c.launch,
+                              canStart: canStartMindWheel(c.active, c.state), canRestart: canRestartMindWheel(c.active, c.state),
+                              everConnected: app.connectedOnce, trying: feedback.trying(at: now, tries: c.tries),
+                              triedJustNow: feedback.saysNoAnswer(at: now))
+    }
+
+    /// Keeps "Trying…" and "Tried just now" in step with the clock and the connection's tries.
+    private func followTry() async {
+        while !Task.isCancelled {
+            guard let wait = feedback.nextChange(at: Date(), tries: app.connection.tries) else { return }
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            if Task.isCancelled { return }
+            let at = Date()
+            now = at
+            if feedback.isOver(at: at, tries: app.connection.tries) { feedback = feedback.ended(at: at) }
+        }
+    }
+
+    private func retry() {
+        let at = Date()
+        now = at
+        feedback = feedback.tapped(at: at, tries: app.connection.tries)
+        app.connection.connectNow()
+    }
+
     private var message: some View {
         let c = app.connection
-        let closed: (canStart: Bool, stuck: Bool)? = {
-            if case let .macClosed(_, canStart, _, notAnswering) = c.state { return (canStart, notAnswering && canStart) }
-            return nil
-        }()
+        let t = text
         return VStack(spacing: 16) {
-            Pulse(color: Brand.accent(app.mode))
-            Text(title)
+            if t.busy {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(Brand.accent(app.mode))
+                    .frame(width: 80, height: 80)
+            } else {
+                Pulse(color: Brand.accent(app.mode))
+            }
+            if let m = c.active, let title = m.title {
+                Text([title, MacChoice.whoLine(name: title, owner: m.owner, machine: nil)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent(app.mode))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(t.title)
                 .font(Typeface.heading(28, relativeTo: .title))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if let p = problem {
-                Button { withAnimation(.mindwheel) { why.toggle() } } label: {
-                    Text(p.message(mac)).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let d = t.detail {
+                if let p = problem, !t.busy {
+                    Button { withAnimation(.mindwheel) { why.toggle() } } label: {
+                        Text(d).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    if why {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(p.tips(mac), id: \.self) { Text("• \($0)").font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                        }
+                    }
+                } else {
+                    Text(d).font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
-                if why {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(p.tips(mac), id: \.self) { Text("• \($0)").font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                    }
-                }
+            }
+            if let n = t.note {
+                Text(n).font(.body).foregroundStyle(Brand.error).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 10) {
-                if let closed, closed.canStart, !closed.stuck {
-                    Button { c.startMac() } label: { Text("Start MindWheel").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                } else if canRestartMindWheel(c.active, c.state) {
-                    RestartMindWheelButton(short: true, prominent: true)
+                if t.start {
+                    Button { c.startMac() } label: { Text("Start MindWheel").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(t.busy)
                 }
-                Button { closed != nil ? c.connectNow() : c.retryNow() } label: { Text("Retry now").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered)
+                if t.restart {
+                    RestartMindWheelButton(short: true, prominent: !t.start).disabled(t.busy)
+                }
+                if t.start || t.restart {
+                    Button(action: retry) { Text(t.busy ? "Trying…" : "Retry now").frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                        .disabled(t.busy)
+                } else {
+                    Button(action: retry) { Text(t.busy ? "Trying…" : "Retry now").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(t.busy)
+                }
                 Button { app.showingMacPicker = true } label: { Text("Choose another MindWheel").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderless)
             }
@@ -100,6 +158,7 @@ struct ConnectionOverlay: View {
         }
         .tint(Brand.accent(app.mode))
         .padding(.vertical, 40)
+        .animation(.easeInOut(duration: 0.2), value: t)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
     }

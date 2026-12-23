@@ -5,11 +5,13 @@ import UIKit
 /// The tab bar: a glass capsule floating above the content, inset from the edges. The selected tab's icon turns to
 /// its filled variant with a soft glow of the mode's accent, and a liquid pill slides to it: the edge in front leads
 /// and the one behind follows, so it stretches as it goes and settles round. With reduced motion it simply moves.
+/// A long press on it offers Edit Tab Bar (`edit`).
 struct GlassTabBar: View {
     let places: [PhonePlace]
     let selected: String
     let badges: [String: Int]
     let accent: Color
+    var edit: (() -> Void)?
     let select: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -45,6 +47,12 @@ struct GlassTabBar: View {
         }
         .frame(height: Self.height)
         .barGlass(Capsule())
+        .contentShape(.contextMenuPreview, Capsule())
+        .contextMenu {
+            if let edit {
+                Button(action: edit) { Label("Edit Tab Bar…", icon: "more") }
+            }
+        }
         .frame(maxWidth: 560)
         .padding(.horizontal, 16)
         .padding(.top, 6)

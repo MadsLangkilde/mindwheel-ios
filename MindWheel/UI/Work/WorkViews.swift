@@ -9,6 +9,18 @@ extension AppModel {
         return o.data
     }
 
+    /// A read action's list under `key` kept to the current scope's: the Mac's own pull requests and outside sessions
+    /// by `scope`, reviews by `project`. The scope goes along as `scope`; a Mac from before 2026-12-23 ignores it, and
+    /// the phone keeps them.
+    func scopedData(_ name: String, key: String, field: String) async throws -> JSONObject {
+        let visible = visibleScopes
+        var data = try await workData(name, jsonOf(("scope", currentScope)))
+        guard let visible else { return data }
+        let kept = data.objects(key).filter { Scopes.shows(visible, $0.string(field)) }
+        data[key] = .array(kept.map { .object($0) })
+        return data
+    }
+
     /// Runs an action the user already said yes to on the phone (a delete asked with a dialog): when the Mac asks
     /// again, the yes is given for them. Says why when it fails, like `runAndReport`.
     @discardableResult
@@ -28,8 +40,8 @@ extension AppModel {
 }
 
 extension View {
-    /// For a sheet: the Mac's yes-or-no questions and the messages under the top show in the sheet too, where the
-    /// screen under it can't show them.
+    /// For a sheet: the Mac's yes-or-no questions and the snackbars show in the sheet too, where the screen under it
+    /// can't show them.
     func workSheetChrome() -> some View { modifier(WorkSheetChrome()) }
 }
 
@@ -40,7 +52,7 @@ private struct WorkSheetChrome: ViewModifier {
         content
             .scrollContentBackground(.hidden)
             .background(Brand.background)
-            .safeAreaInset(edge: .top, spacing: 0) { NoticeBar(go: { _ in }) }
+            .overlay(alignment: .bottom) { SnackbarHost(connection: false).padding(.bottom, 8) }
             .alert("Are you sure?", isPresented: Binding(get: { app.confirmations.pending != nil }, set: { if !$0 { app.confirmations.answer(false) } }),
                    presenting: app.confirmations.pending) { _ in
                 Button("Yes") { app.confirmations.answer(true) }

@@ -3,13 +3,12 @@ import SwiftUI
 
 /// Ask MindWheel, or a new session: what it can do and some things to try. Nothing is made until the user writes or
 /// says something; then `session.new` starts a session with it as the first message, in the mode's space and the
-/// phone's project, and the conversation carries on right here, on the same screen (live voice too); "Open full
-/// screen" opens it as the session's own screen. In Plan it is an assistant session, which can do
-/// anything MindWheel can; with `factory` (asked from a factory's screen) a Build session about that factory, in its
-/// scope. `ask`: a question, listed apart from the work. Incognito can be switched on before anything is written.
+/// phone's project, and this screen becomes the session's own screen where it is, without sliding anything in (live
+/// voice too). In Plan it is an assistant session, which can do anything MindWheel can; with `factory` (asked from a
+/// factory's screen) a Build session about that factory, in its scope. `ask`: a question, listed apart from the work.
+/// Incognito can be switched on before anything is written.
 struct NewSessionView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.replaceScreen) private var replaceScreen
     let space: String
     var ask = true
     var factory: String?
@@ -20,7 +19,7 @@ struct NewSessionView: View {
     @State private var sending: String?
     @State private var draft = ""
     @State private var pastes: [PastedText] = []
-    /// The session started here, carried on in place.
+    /// The session started here: the screen is its screen from then on.
     @State private var started: (id: String, title: String)?
 
     private static let planExamples = ["What needs me today?", "Start my next meeting on the Mac and transcribe it",
@@ -37,9 +36,7 @@ struct NewSessionView: View {
 
     var body: some View {
         if let started {
-            InPlaceSession(id: started.id, title: started.title) { replaceScreen(.sessionChat(id: started.id, title: started.title)) }
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
+            SessionChatView(id: started.id, title: started.title)
         } else {
             starter
         }
@@ -159,31 +156,7 @@ struct NewSessionView: View {
 
     private func opened(_ id: String, _ title: String) {
         app.bumpRefresh()
-        withAnimation(.easeInOut(duration: 0.25)) { started = (id, title) }
-    }
-}
-
-/// A session started on another screen, carried on there: its chat, with Open full screen for the session's own
-/// screen.
-struct InPlaceSession: View {
-    @Environment(AppModel.self) private var app
-    let id: String
-    let title: String
-    let openFull: () -> Void
-
-    var body: some View {
-        let chat = app.chats.model(id)
-        ChatPane(chat: chat) { s in
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if s?.incognito == true { Image(icon: "eye.slash").foregroundStyle(.secondary).accessibilityLabel("Incognito") }
-                Text(chat.log.title ?? title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button(action: openFull) { Label("Open full screen", icon: "arrow.up.left.and.arrow.down.right") }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-        .modifier(KeepQuestion(id: id, chat: chat))
+        started = (id, title)
     }
 }
 

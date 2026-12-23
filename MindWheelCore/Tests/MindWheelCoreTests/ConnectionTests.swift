@@ -174,6 +174,22 @@ final class RemoteConnectionTests: XCTestCase {
         again.stop()
     }
 
+    func testEachTryThatDoesntGetInIsCounted() async {
+        let mac = FakeMac()
+        let c = RemoteConnection(store: paired(), opener: mac)
+        XCTAssertEqual(c.tries, 0)
+        c.start()
+        await waitFor("a try over") { c.tries >= 1 }
+        let after = c.tries
+        mac.reachable = ["192.168.1.5"]
+        c.connectNow()
+        await waitFor { c.state.isConnected }
+        XCTAssertEqual(c.tries, after, "getting in ends no try")
+        mac.drop()
+        await waitFor("the drop counted") { c.tries == after + 1 }
+        c.stop()
+    }
+
     func testReconnectsAfterTheSocketDrops() async {
         let mac = FakeMac()
         mac.reachable = ["192.168.1.5"]

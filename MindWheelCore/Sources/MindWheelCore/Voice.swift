@@ -605,6 +605,8 @@ public protocol DeviceEvents: AnyObject {
     /// An utterance ended without words.
     func heardNothing()
     func utteranceDone(_ id: String)
+    /// How far the phone's voice has got in an utterance: 0 as it starts, then the end of each word said.
+    func spokenTo(_ id: String, end: Int)
     func userStartedTalking()
     func deviceProblem(_ message: String)
     func focusLost()
@@ -614,6 +616,7 @@ public protocol DeviceEvents: AnyObject {
 public extension DeviceEvents {
     func listeningReady(_ ready: Bool) {}
     func inputLevel(_ level: Double) {}
+    func spokenTo(_ id: String, end: Int) {}
 }
 
 /// The phone's microphone and voice for the keyless engine.
@@ -721,6 +724,8 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
     public private(set) var session: String?
     /// Live voice for a new session: `session` is nil until the first request starts it (`voice.session`).
     public private(set) var newSession: NewSessionSpec?
+    /// The voice API hears the user talking (`voice.speech`).
+    public private(set) var userSpeaking = false
 
     /// Live voice in a session lost its voice API: the app carries on with on-phone live chat there, and shows why.
     @ObservationIgnored public var onSessionFallback: ((_ session: String, _ why: String) -> Void)?
@@ -739,16 +744,24 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
     @ObservationIgnored private var order = 0
     @ObservationIgnored private var replies: [String: String] = [:]
     @ObservationIgnored private var confirmTimer: Task<Void, Never>?
+    @ObservationIgnored private let playback: PlaybackClock
+    /// Where the reply being heard starts in `playback`, and whether there is one.
+    @ObservationIgnored private var replyFrom: Double = 0
+    @ObservationIgnored private var replyOpen = false
+    /// Audio that came before the text of its reply.
+    @ObservationIgnored private var unclaimedFrom: Double?
     @ObservationIgnored public private(set) lazy var machine = KeylessVoiceMachine(fx: self) { [weak self] s in
         guard let self, self.engine == .keyless else { return }
         self.phase = VoiceConversation.title(s)
         self.paused = s == .paused
     }
 
-    public init(remote: VoiceRemote, device: KeylessDevice, apiAudio: ApiAudio) {
+    public init(remote: VoiceRemote, device: KeylessDevice, apiAudio: ApiAudio,
+                clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime * 1000 }) {
         self.remote = remote
         self.device = device
         self.apiAudio = apiAudio
+        self.playback = PlaybackClock(clock: clock)
         device.events = self
     }
 
@@ -769,6 +782,8 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
         cards = []
         partialText = ""
         paused = false
+        userSpeaking = false
+        resetPlayback()
         self.session = session
         self.newSession = newSession
         do {
@@ -803,11 +818,13 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
         confirmTimer?.cancel()
         apiAudio.stopStreaming()
         apiAudio.clear()
+        resetPlayback()
         device.finish()
         active = false
         starting = false
         phase = "Not talking"
         partialText = ""
+        userSpeaking = false
         Task { try? await remote.end(conv) }
     }
 
@@ -815,8 +832,47 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
     public func stopSpeaking() {
         switch engine {
         case .keyless: machine.stopSpeaking()
-        case .api: apiAudio.clear(); sendInterrupt()
+        case .api: apiAudio.clear(); cutReply(); sendInterrupt()
         }
+    }
+
+    /// Whether the voice API's reply still plays.
+    public func replyPlaying() -> Bool { engine == .api && playback.playing() }
+
+    /// The part of reply `b` the user has heard so far: the reply being said grows with its audio.
+    public func heard(_ b: VoiceBubble) -> String {
+        guard replyOpen, let last = bubbles.last(where: { $0.role == "assistant" }), last.id == b.id, last.text == b.text else { return b.text }
+        return SpokenReveal.visible(b.text, playedMs: playback.playedMs() - replyFrom, audioMs: playback.queuedMs - replyFrom, done: b.final)
+    }
+
+    private func resetPlayback() {
+        playback.reset()
+        replyFrom = 0
+        replyOpen = false
+        unclaimedFrom = nil
+    }
+
+    /// The reply stopped where the user cut in: it keeps what they heard.
+    private func cutReply() {
+        if replyOpen, let i = bubbles.lastIndex(where: { $0.role == "assistant" }), !bubbles[i].final {
+            let b = bubbles[i]
+            // With no audio for it yet, how far it got can't be told: it stays as it was.
+            let said = playback.queuedMs - replyFrom <= 0 ? b.text : heard(b)
+            if said.trimmingCharacters(in: .whitespaces).isEmpty {
+                bubbles.remove(at: i)
+            } else {
+                bubbles[i].text = said.count < b.text.count ? said + "…" : said
+                bubbles[i].final = true
+            }
+        }
+        bubbles = bubbles.map { b in
+            var c = b
+            if c.role == "assistant" && !c.final { c.final = true }
+            return c
+        }
+        replyOpen = false
+        unclaimedFrom = nil
+        playback.cleared()
     }
 
     public func resume() {
@@ -874,6 +930,11 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
             guard let text = data.string("text") else { return }
             let role = data.string("role") ?? "assistant"
             let final = data.bool("final") ?? true
+            if role == "assistant", !bubbles.contains(where: { $0.role == "assistant" && !$0.final }) {
+                replyFrom = unclaimedFrom ?? playback.queuedMs
+                unclaimedFrom = nil
+                replyOpen = true
+            }
             if role == "user" && !final {
                 partialText = text
             } else {
@@ -891,12 +952,10 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
         case "voice.clear":
             if engine == .api {
                 apiAudio.clear()
-                bubbles = bubbles.map { b in
-                    var c = b
-                    if c.role == "assistant" && !c.final { c.final = true }
-                    return c
-                }
+                cutReply()
             }
+        case "voice.speech":
+            if engine == .api, let on = data.bool("speaking") { userSpeaking = on }
         case "voice.fallback":
             fallBack(speech: data.string("speech") ?? "",
                      notice: VoiceConversation.fallbackNotice(reason: data.string("reason"), message: data.string("message")))
@@ -908,6 +967,11 @@ public final class VoiceConversation: DeviceEvents, KeylessEffects {
     public func onFrame(_ frame: BinaryFrame) {
         guard engine == .api, frame.kind == "voice", frame.format == "pcm24k", let conv = conversation else { return }
         if let c = frame.header.string("conversation"), c != conv { return }
+        // Audio after its reply's last words belongs to the next reply, whose words haven't come yet.
+        if unclaimedFrom == nil, !replyOpen || bubbles.last(where: { $0.role == "assistant" })?.final != false {
+            unclaimedFrom = playback.queuedMs
+        }
+        playback.queued(frame.payload.count)
         apiAudio.play(frame.payload)
     }
 

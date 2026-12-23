@@ -1,14 +1,13 @@
 import Foundation
 
 /// The phone's own places: what a tab can hold besides the Mac's sections. The ids are stable and shared with the
-/// Android app.
+/// Android app. Sessions are never a tab: they are in the menu the top bar opens from the left, in either mode.
 public enum PhoneTab: String, CaseIterable, Sendable, Hashable {
-    case home, sessions, knowledge, meetings, factories, work, test, voice, more
+    case home, knowledge, meetings, factories, work, test, voice, more
 
     public var title: String {
         switch self {
         case .home: return "Home"
-        case .sessions: return "Sessions"
         case .knowledge: return "Knowledge"
         case .meetings: return "Meetings"
         case .factories: return "Factories"
@@ -22,7 +21,6 @@ public enum PhoneTab: String, CaseIterable, Sendable, Hashable {
     public var symbol: String {
         switch self {
         case .home: return "home"
-        case .sessions: return "sessions"
         case .knowledge: return "knowledge"
         case .meetings: return "meetings"
         case .factories: return "factory"
@@ -36,7 +34,6 @@ public enum PhoneTab: String, CaseIterable, Sendable, Hashable {
     public var about: String {
         switch self {
         case .home: return "The mode's dashboard"
-        case .sessions: return "The mode's sessions, those that need you first"
         case .knowledge: return "Facts, decisions, follow-ups, ideas and references"
         case .meetings: return "Upcoming meetings and their notes"
         case .factories: return "The software factories and what waits in them"
@@ -50,11 +47,11 @@ public enum PhoneTab: String, CaseIterable, Sendable, Hashable {
     /// The places a mode lists in More when they aren't tabs: its own world. Voice is shared, so it is in More's
     /// shared part instead.
     public static func owned(by mode: Mode) -> [PhoneTab] {
-        mode == .plan ? [.sessions, .knowledge, .meetings] : [.sessions, .factories, .work, .test]
+        mode == .plan ? [.knowledge, .meetings] : [.factories, .work, .test]
     }
 
     /// The places that can fill a tab slot, in the order Customise lists them (Home and More are fixed).
-    public static let pickable: [PhoneTab] = [.sessions, .knowledge, .meetings, .factories, .work, .test, .voice]
+    public static let pickable: [PhoneTab] = [.knowledge, .meetings, .factories, .work, .test, .voice]
 }
 
 /// One place a tab or a More row can hold: one of the phone's own, or a section of the Mac's sidebar.
@@ -108,7 +105,6 @@ public enum PhonePlace: Hashable, Sendable, Identifiable {
     public static func root(_ t: PhoneTab, mode: Mode) -> Route {
         switch t {
         case .home: return .home
-        case .sessions: return .sessions(space: mode.rawValue, filter: nil)
         case .knowledge: return .knowledge
         case .meetings: return .meetings
         case .factories: return .factories
@@ -128,23 +124,44 @@ public enum PhonePlace: Hashable, Sendable, Identifiable {
     }
 }
 
-/// How the tabs of each mode are laid out: Home, three places the user picks, More.
+/// How the tabs of each mode are laid out: Home, the places the user picks (as many as fit, or none), More.
 public enum TabLayout {
-    public static let slots = 3
+    /// The most tabs there may be between Home and More, on the widest window.
+    public static let mostFree = 6
+    /// How narrow a tab may get before its label no longer fits.
+    static let minTab: CGFloat = 56
+    /// The floating bar: its margins to the window's edges, its padding inside, and its widest.
+    static let barMargins: CGFloat = 32
+    static let barPadding: CGFloat = 12
+    static let barWidest: CGFloat = 560
+
+    /// How many tabs fit between Home and More in a window `width` wide: as many as leave each tab room for its label.
+    public static func freeSlots(width: CGFloat) -> Int {
+        let bar = min(width - barMargins, barWidest) - barPadding
+        return max(0, min(mostFree, Int(bar / minTab) - 2))
+    }
+
+    /// What `serialize` writes for a bar with nothing between Home and More, so it isn't read back as the defaults.
+    static let none = "-"
 
     public static func defaults(_ mode: Mode) -> [String] {
-        mode == .plan ? ["sessions", "knowledge", "meetings"] : ["sessions", "factories", "work"]
+        mode == .plan ? [PhonePlace.sectionPrefix + "backlog", "knowledge", "meetings"] : ["factories", "work", "test"]
+    }
+
+    /// What fills a slot when the user's picks and the defaults run out: the mode's own places and Voice first.
+    static func fallback(_ mode: Mode) -> [String] {
+        (PhoneTab.owned(by: mode) + [.voice] + PhoneTab.pickable).map(\.rawValue)
     }
 
     /// The phone tabs that hold a Mac section, best first: a section a tab holds isn't listed in More.
     public static func holders(ofSection id: String, mode: Mode) -> [PhoneTab] {
         switch id {
         case "home": return [.home]
-        case "sessions": return [.sessions]
         case "meetings", "meetingNotes": return [.meetings]
         case "factories": return [.factories]
         case "testing", "test": return [.test, .work]
-        case "backlog", "pullRequests", "prs": return [.work]
+        case "backlog": return mode == .build ? [.work] : []
+        case "pullRequests", "prs": return [.work]
         case "overview", "myWork": return mode == .build ? [.work] : []
         case "facts", "decisions", "followups", "ideas", "references": return [.knowledge]
         case "voice": return [.voice]
@@ -152,8 +169,9 @@ public enum TabLayout {
         }
     }
 
-    /// Sections the phone shows elsewhere: Projects is in More's shared part, More is the tab itself.
-    static let notInMore: Set<String> = ["home", "more", "project", "projects"]
+    /// Sections the phone shows elsewhere: Projects is in More's shared part, More is the tab itself, and the sessions
+    /// are in the sessions menu.
+    static let notInMore: Set<String> = Set(["home", "more", "project", "projects"]).union(TabBadges.menuSections)
 
     /// Every place that can fill a slot in `mode`: the phone's own, then the Mac's sections that no phone place holds.
     public static func pickable(_ mode: Mode, sections: [NavSection]) -> [PhonePlace] {
@@ -161,26 +179,33 @@ public enum TabLayout {
             + sections.filter { !notInMore.contains($0.id) && holders(ofSection: $0.id, mode: mode).isEmpty }.map(PhonePlace.section)
     }
 
-    /// The user's three slots, made valid: places that exist, each once, topped up from the defaults.
-    public static func slots(_ saved: [String]?, mode: Mode, sections: [NavSection]) -> [PhonePlace] {
+    /// The user's tabs between Home and More, made valid: as many as they picked (nil: the defaults), at most `fits`;
+    /// places that exist, each once. A pick that is gone (the Mac no longer has that section, or hasn't said yet)
+    /// leaves its slot to the defaults, then the others, so the bar keeps the length the user chose.
+    public static func slots(_ saved: [String]?, mode: Mode, sections: [NavSection], fits: Int = mostFree) -> [PhonePlace] {
+        let wanted = (saved ?? defaults(mode)).filter { $0 != PhoneTab.home.rawValue && $0 != PhoneTab.more.rawValue }
+        let count = min(Set(wanted).count, max(0, fits))
         let valid = Set(pickable(mode, sections: sections).map(\.id))
         var ids: [String] = []
-        for id in (saved ?? []) + defaults(mode) + PhoneTab.pickable.map(\.rawValue) where valid.contains(id) && !ids.contains(id) {
+        for id in wanted + defaults(mode) + fallback(mode) where ids.count < count && valid.contains(id) && !ids.contains(id) {
             ids.append(id)
-            if ids.count == slots { break }
         }
         return ids.compactMap { PhonePlace.of($0, sections: sections) }
     }
 
     /// The whole bar: Home, the slots, More.
-    public static func bar(_ saved: [String]?, mode: Mode, sections: [NavSection]) -> [PhonePlace] {
-        [.phone(.home)] + slots(saved, mode: mode, sections: sections) + [.phone(.more)]
+    public static func bar(_ saved: [String]?, mode: Mode, sections: [NavSection], fits: Int = mostFree) -> [PhonePlace] {
+        [.phone(.home)] + slots(saved, mode: mode, sections: sections, fits: fits) + [.phone(.more)]
     }
 
-    public static func serialize(_ ids: [String]) -> String { ids.joined(separator: ",") }
+    public static func serialize(_ ids: [String]) -> String {
+        let kept = ids.filter { $0 != PhoneTab.home.rawValue && $0 != PhoneTab.more.rawValue }
+        return kept.isEmpty ? none : kept.joined(separator: ",")
+    }
 
     public static func parse(_ s: String?) -> [String]? {
         guard let s, !s.isEmpty else { return nil }
+        if s == none { return [] }
         return s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     }
 
@@ -212,8 +237,12 @@ public enum TabLayout {
     }
 }
 
-/// The counts on the tabs and on Plan | Build: only things that wait for the user, never plain totals.
+/// The counts on the tabs, on the sessions menu's button and on Plan | Build: only things that wait for the user, never
+/// plain totals.
 public enum TabBadges {
+    /// Sections whose count goes on the button that opens the sessions menu, not on a tab.
+    static let menuSections: Set<String> = ["sessions", "archived"]
+
     /// What waits in a section, counted the way its screen lists it. The Mac's other counts are totals, so they get
     /// none. `extras["inbox"]` is the Inbox screen's own list size.
     public static func waiting(_ s: NavSection, mode: Mode, extras: [String: Int] = [:]) -> Int {
@@ -228,11 +257,11 @@ public enum TabBadges {
     /// Counts of the phone's own that no section carries, and the tab that shows them.
     static let extraHolders: [String: PhoneTab] = ["factsToApprove": .knowledge]
 
-    /// Each tab's count in `bar` (by place id); what no tab holds goes on More.
+    /// Each tab's count in `bar` (by place id); what no tab holds goes on More, and the sessions' on the sessions menu.
     public static func badges(_ mode: Mode, sections: [NavSection], bar: [PhonePlace], extras: [String: Int] = [:]) -> [String: Int] {
         var out: [String: Int] = [:]
         var seen = Set<String>()
-        for s in sections where seen.insert(s.id).inserted {
+        for s in sections where seen.insert(s.id).inserted && !menuSections.contains(s.id) {
             let n = waiting(s, mode: mode, extras: extras)
             guard n > 0 else { continue }
             out[TabLayout.holder(ofSection: s.id, mode: mode, bar: bar) ?? PhoneTab.more.rawValue, default: 0] += n
@@ -243,6 +272,12 @@ public enum TabBadges {
             out[tabs.contains(tab) ? tab.rawValue : PhoneTab.more.rawValue, default: 0] += n
         }
         return out
+    }
+
+    /// What waits for the user in the mode's sessions: the count on the button that opens the sessions menu.
+    public static func sessions(_ mode: Mode, sections: [NavSection]) -> Int {
+        var seen = Set<String>()
+        return sections.filter { $0.id == "sessions" && seen.insert($0.id).inserted }.reduce(0) { $0 + waiting($1, mode: mode) }
     }
 
     /// Everything that waits in `mode`: shown on its segment of Plan | Build while the user is in the other one.
@@ -281,11 +316,12 @@ public struct DeepTarget: Equatable, Sendable {
 
 public enum DeepLink {
     /// The mode and phone place a screen belongs to; nil mode keeps the current one, nil place opens it from More.
+    /// Sessions are no tab: a session opens over Home.
     static func home(_ r: Route, current: Mode) -> (Mode, PhoneTab?) {
         switch r {
         case .home: return (current, .home)
-        case .sessions(let space, _), .newSession(let space, _, _, _): return (Mode.of(space), .sessions)
-        case .sessionChat, .outsideSession: return (current, .sessions)
+        case .sessions(let space, _), .newSession(let space, _, _, _): return (Mode.of(space), .home)
+        case .sessionChat, .outsideSession: return (current, .home)
         case .factories, .factoriesOnly, .factoryBoard, .factoryItem, .factoryEditor, .factorySharing, .newTask: return (.build, .factories)
         case .test, .buildLog: return (.build, .test)
         case .work, .myWork, .pullRequests, .pullRequest, .backlog, .workItem: return (.build, .work)

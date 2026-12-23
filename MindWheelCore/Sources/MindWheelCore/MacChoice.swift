@@ -45,6 +45,29 @@ public enum MacChoice {
         }
     }
 
+    /// "Anna's · on Studio": whose a MindWheel called `name` is and the computer it runs on, each left out when the
+    /// name already says it; nil when there is nothing to add.
+    public static func whoLine(name: String, owner: String?, machine: String?) -> String? {
+        var parts: [String] = []
+        if let o = owner?.trimmingCharacters(in: .whitespaces), !o.isEmpty, name.range(of: o, options: .caseInsensitive) == nil {
+            parts.append(possessive(o))
+        }
+        if let m = machine?.trimmingCharacters(in: .whitespaces), !m.isEmpty,
+           m.caseInsensitiveCompare(name.trimmingCharacters(in: .whitespaces)) != .orderedSame {
+            parts.append("on \(m)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// A paired MindWheel's who-line, from what its last `hello` said.
+    public static func whoLine(_ p: StoredPairing) -> String? { whoLine(name: p.shownName, owner: p.owner, machine: p.macName) }
+
+    /// "Anna's", "Mads'": the first name's possessive, as the Mac makes its default name.
+    public static func possessive(_ person: String) -> String {
+        let first = person.trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).first.map(String.init) ?? person
+        return ["s", "x", "z"].contains(first.last.map { String($0).lowercased() } ?? "") ? "\(first)'" : "\(first)'s"
+    }
+
     /// "Last used today 14:32", "Never used", for a card.
     public static func lastUsedText(_ p: StoredPairing, now: Date = Date()) -> String {
         guard let t = p.lastUsed, t > 0 else { return "Not used yet" }

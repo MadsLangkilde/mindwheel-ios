@@ -413,9 +413,10 @@ private struct OtherMacsSection: View {
                 Section("Or use another Mac") {
                     ForEach(others) { mac in
                         VStack(alignment: .leading, spacing: 6) {
-                            Label(mac.macName, icon: "laptopcomputer")
+                            Label(mac.shownName, icon: "laptopcomputer")
+                            if let who = MacChoice.whoLine(mac) { Text(who).font(.caption).foregroundStyle(.secondary) }
                             if let h = mac.lastHost { Text(verbatim: "Last reached at \(h)").font(.caption).foregroundStyle(.secondary) }
-                            ButtonRow { Button("Switch to \(mac.macName)") { app.switchMac(mac.fingerprint) } }
+                            ButtonRow { Button("Switch to \(mac.shownName)") { app.switchMac(mac.fingerprint) } }
                         }
                     }
                     Button("Remove \(active.macName) from this phone", role: .destructive) { confirmRemove = true }

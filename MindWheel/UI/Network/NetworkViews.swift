@@ -63,7 +63,7 @@ struct NearbyMindWheelsSection: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(icon: "desktopcomputer").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(mac?.macName ?? l.name).font(.body.weight(.medium))
+                    Text(mac?.shownName ?? l.shownName).font(.body.weight(.medium))
                     Text(subtitle(n, st)).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -223,8 +223,8 @@ struct OtherMindWheelsView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(icon: "desktopcomputer").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(l.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    Text([l.owner.isEmpty ? nil : l.owner, status].compactMap { $0 }.joined(separator: " · "))
+                    Text(l.shownName).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    Text([l.owner.isEmpty ? nil : l.owner, l.title == nil ? nil : "on \(l.name)", status].compactMap { $0 }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
@@ -248,7 +248,7 @@ struct GuestMindWheelView: View {
             } else {
                 List {
                     if let link = app.guests.all().first(where: { $0.id == id }) {
-                        Text("\(link.owner.isEmpty ? "Someone" : link.owner)'s MindWheel on \(link.name). Not yours.")
+                        Text((link.title.map { "\($0): " } ?? "") + "\(link.owner.isEmpty ? "Someone" : link.owner)'s MindWheel on \(link.name). Not yours.")
                         ButtonRow { Button("Connect") { app.guests.connect(link) }.buttonStyle(.borderedProminent) }
                     } else {
                         ListEmptyState(text: "That MindWheel is gone.", systemImage: "desktopcomputer")
@@ -266,9 +266,10 @@ struct GuestMindWheelView: View {
         return List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(link.name).font(.title2.weight(.semibold))
+                    Text(link.shownName).font(.title2.weight(.semibold))
+                    if link.title != nil { Text("On \(link.name)").foregroundStyle(.secondary) }
                     Text(c.welcome?.youAreOwner == true ? "\(owner ?? "Its owner") marked you as the owner: you may do everything"
-                                                       : "\(owner.map { "\($0)'s" } ?? "Someone else's") MindWheel · not yours")
+                                                       : notYours(owner, c.welcome?.roleLine))
                         .foregroundStyle(.secondary)
                     StatusChip(text: c.state.title, status: guestStatus(c.state))
                     if let w = c.welcome?.ownerWords, !w.isEmpty {
@@ -301,7 +302,7 @@ struct GuestMindWheelView: View {
                                 Image(icon: "gearshape.2").foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(f.name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                                    Text("\(f.statusTitle) · you: \(f.role)").font(.footnote).foregroundStyle(.secondary)
+                                    Text(sharedLine(f)).font(.footnote).foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 0)
                                 if f.may(.answer) { NeedsYouBadge(count: f.questions.count) }
@@ -312,6 +313,17 @@ struct GuestMindWheelView: View {
             }
         }
         .refreshable { await c.refresh() }
+    }
+
+    private func notYours(_ owner: String?, _ role: String?) -> String {
+        let parts: [String?] = ["\(owner.map { "\($0)'s" } ?? "Someone else's") MindWheel · not yours", role]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func sharedLine(_ f: SharedFactory) -> String {
+        let waiting: String? = f.requestsPending > 0 ? "\(f.requestsPending) waiting for approval" : nil
+        let parts: [String?] = [f.statusTitle, "you: \(f.role)", waiting]
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -337,6 +349,7 @@ struct GuestFactoryView: View {
     @State private var boardError: String?
     @State private var problem: String?
     @State private var pending: String?
+    @State private var requests: [TaskRequest] = []
 
     var body: some View {
         Group {
@@ -357,21 +370,26 @@ struct GuestFactoryView: View {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
             }
         }
+        .task(id: "\(mindwheel)/\(factory)#\(app.guests.connection(id: mindwheel)?.requestsTick ?? 0)") { await loadRequests() }
     }
 
     private func content(_ c: GuestConnection, _ f: SharedFactory) -> some View {
         let owner = c.welcome.flatMap { $0.ownerName.isEmpty ? nil : $0.ownerName } ?? (c.link.owner.isEmpty ? "someone else" : c.link.owner)
+        let roleParts: [String?] = [c.welcome?.roleLine, "\(f.role) here"]
+        let you = c.welcome?.youAreOwner == true ? "you're the owner" : roleParts.compactMap { $0 }.joined(separator: ", ")
         return List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Runs on \(c.link.name) · \(owner)'s · you're \(c.welcome?.youAreOwner == true ? "the owner" : f.role)")
+                    Text("Runs on \(c.link.name) · \(owner)'s · \(you)")
                         .foregroundStyle(.secondary)
                     StatusChip(text: f.statusTitle, status: f.running ? .running : .idle)
                     if f.may(.control) { controls(c, f) }
                     if let problem { Text(problem).foregroundStyle(Brand.error).font(.footnote) }
+                    GuestAddTasks(connection: c, factory: f) { await loadRequests() }
                 }
                 .padding(.vertical, 4)
             }
+            GuestRequestSections(connection: c, requests: requests, role: c.welcome?.role) { await loadRequests() }
             if !f.questions.isEmpty {
                 Section("Questions · \(f.questions.count)") {
                     ForEach(f.questions) { q in
@@ -417,6 +435,7 @@ struct GuestFactoryView: View {
         .refreshable {
             await c.refresh()
             await loadBoard()
+            await loadRequests()
         }
     }
 
@@ -473,6 +492,12 @@ struct GuestFactoryView: View {
         }
     }
 
+    private func loadRequests() async {
+        guard let c = app.guests.connection(id: mindwheel), c.factory(factory)?.adding != nil,
+              let r = await GuestRequestSections.load(c, factory: factory) else { return }
+        requests = r
+    }
+
     private func run(_ c: GuestConnection, _ action: String, _ params: JSONObject) {
         problem = nil
         if factoryControls.contains(action) { pending = action }
@@ -493,6 +518,7 @@ struct GuestFactoryView: View {
 /// On the phone's Mac: who may connect from their own MindWheel, people waiting to join, and the people it knows.
 struct NetworkView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.navigate) private var navigate
     @State private var tick = 0
 
     var body: some View {
@@ -516,9 +542,22 @@ struct NetworkView: View {
                         ForEach(n.requests) { r in request(r, reload) }
                     }
                 }
-                Section("People") {
+                if n.pendingRequests > 0 {
+                    Section("Task requests") {
+                        Button { navigate(.approvals()) } label: {
+                            Text(verbatim: n.pendingRequests == 1 ? "1 request waits for your approval" : "\(n.pendingRequests) requests wait for your approval")
+                        }
+                    }
+                }
+                Section {
                     if n.people.isEmpty { ListEmptyState(text: "Nobody has joined yet.", systemImage: "person.2") }
-                    ForEach(n.people) { p in person(p, reload) }
+                    ForEach(n.people) { p in person(p, roles: n.hasRoles, reload) }
+                } header: {
+                    Text("People")
+                } footer: {
+                    if n.hasRoles && !n.people.isEmpty {
+                        Text("Each person's role here: an Admin approves others' tasks and adds directly; a Member adds for approval; a Viewer only looks. Tap the gear to change it.")
+                    }
                 }
             }
         }
@@ -543,8 +582,8 @@ struct NetworkView: View {
         .padding(.vertical, 4)
     }
 
-    private func person(_ p: NetworkInfo.Person, _ reload: @escaping () async -> Void) -> some View {
-        let state: String = p.status == "owner" ? "you" : p.status == "blocked" ? "blocked" : ""
+    private func person(_ p: NetworkInfo.Person, roles: Bool, _ reload: @escaping () async -> Void) -> some View {
+        let state: String = p.status == "owner" ? "you" : p.status == "blocked" ? "blocked" : roles ? p.role.title : ""
         let line = [p.email, p.connected.isEmpty ? p.devices.joined(separator: ", ") : "connected from \(p.connected.joined(separator: ", "))", state]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: 10) {
@@ -555,6 +594,14 @@ struct NetworkView: View {
             }
             Spacer(minLength: 0)
             Menu {
+                if roles && p.status == "approved" {
+                    ForEach(MemberRole.allCases) { r in
+                        Button { act("network.person", jsonOf(("id", p.id), ("role", r.rawValue)), reload) } label: {
+                            if p.role == r { Label(r.title, icon: "checkmark") } else { Text(r.title) }
+                        }
+                    }
+                    Divider()
+                }
                 Button("Allowed") { act("network.person", jsonOf(("id", p.id), ("status", "approved")), reload) }
                 Button("It's me (full access)") { act("network.person", jsonOf(("id", p.id), ("status", "owner")), reload) }
                 Button("Block") { act("network.person", jsonOf(("id", p.id), ("status", "blocked")), reload) }
@@ -650,6 +697,9 @@ struct FactorySharingView: View {
                     Button("Everyone") { add(.everyone) }.disabled(s.rules.contains { $0.who == .everyone })
                 }
             }
+            if let adding = s.adding {
+                AddingTasksSections(adding: adding, people: namedPeople(s), name: { audienceTitle(Audience("person", $0)) }) { sharing?.adding = $0 }
+            }
             Section {
                 if let problem { Text(problem).foregroundStyle(Brand.error) }
                 ButtonRow {
@@ -702,6 +752,14 @@ struct FactorySharingView: View {
         case "trusted": return "Everyone you trust"
         default: return "Everyone who may connect"
         }
+    }
+
+    private func namedPeople(_ s: FactorySharing) -> [String] {
+        var ids: [String] = []
+        for r in s.rules where r.who.kind == "person" {
+            if let v = r.who.value, !ids.contains(v) { ids.append(v) }
+        }
+        return ids
     }
 
     private func add(_ a: Audience) {

@@ -16,14 +16,14 @@ struct BuildHomeView: View {
 
     var body: some View {
         Loading(key: app.currentScope ?? "", trigger: tick) {
-            async let s = app.call("sessions.list")
+            async let s = app.call("sessions.list", jsonOf(("scope", app.currentScope)))
             async let w = try? app.call("tracker.items", jsonOf(("scope", app.currentScope), ("mine", true)))
-            async let r = try? app.runAction("prs.reviews")
-            async let p = try? PendingFacts.load { m, q in try await app.call(m, q) }
+            async let r = try? app.scopedData("prs.reviews", key: "reviews", field: "project")
+            async let p = try? app.pendingFacts()
             let sessions = try await s.objects("sessions").map(SessionInfo.parse)
             let (work, reviews, pending) = await (w, r, p)
             return Data(sessions: sessions, work: work?.objects("items").map(WorkItem.parse),
-                        reviews: reviews.flatMap { $0.status == .done ? $0.data.objects("reviews") : nil } ?? [], pending: pending)
+                        reviews: reviews?.objects("reviews") ?? [], pending: pending)
         } content: { d, _ in
             let waiting = SessionFilter.needsYou.pick(d.sessions, space: .build)
             let running = SessionFilter.working.pick(d.sessions, space: .build)
@@ -334,7 +334,7 @@ struct SessionLine: View {
         Task {
             do { try await app.dismissQuestion(session: session.id) } catch {
                 dismissedAt = nil
-                app.notSent(error)
+                if !SessionArchive.shared.goneIf(session.id, error) { app.notSent(error) }
             }
         }
     }
@@ -367,7 +367,7 @@ struct MoreView: View {
         List {
             Section {
                 HStack(spacing: 8) {
-                    MacPicker(compact: true) { navigate($0) }
+                    MindWheelPicker(compact: true)
                     ScopePicker(compact: true) { navigate($0) }
                 }
             }
@@ -393,6 +393,7 @@ struct MoreView: View {
             }
             NearbyMindWheelsSection()
             Section {
+                row(Row(title: "Edit tab bar", subtitle: "Which places are tabs, and in what order", symbol: "more", route: .customise))
                 row(Row(title: "Settings", subtitle: "Connection and pairing, voice, notifications, Customise…", symbol: "gearshape", route: .connection))
             }
         }

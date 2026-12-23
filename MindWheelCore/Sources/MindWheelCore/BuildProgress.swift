@@ -170,9 +170,12 @@ public struct TestTarget: Equatable, Sendable, Identifiable {
     public var kind: String?
     /// What the Mac is doing for it now, while a build of it runs.
     public var working: Working?
+    /// The scope whose set-up it is: the one asked about, or for one that shows others the part it belongs to; what
+    /// `test.deliver` and `test.stop` take. Nil from a Mac before 2026-12-23.
+    public var scope: String?
 
     public init(id: String, title: String, ready: Bool, unavailable: String? = nil, missing: [String] = [], type: String? = nil,
-                kind: String? = nil, working: Working? = nil) {
+                kind: String? = nil, working: Working? = nil, scope: String? = nil) {
         self.id = id
         self.title = title
         self.ready = ready
@@ -181,6 +184,7 @@ public struct TestTarget: Equatable, Sendable, Identifiable {
         self.type = type
         self.kind = kind
         self.working = working
+        self.scope = scope
     }
 
     /// An iPhone app (installed from a link or TestFlight) rather than a website or a preview.
@@ -210,8 +214,16 @@ public struct TestTarget: Equatable, Sendable, Identifiable {
             return TestTarget(
                 id: id, title: t.string("title") ?? id, ready: t.bool("ready") == true, unavailable: t.string("unavailable")?.nonEmpty,
                 missing: t.objects("checklist").filter { $0.string("status") != "ok" && $0.bool("required") != false }.compactMap { $0.string("title") },
-                type: t.string("type"), kind: t.string("kind"), working: Working.parse(t.obj("working")))
+                type: t.string("type"), kind: t.string("kind"), working: Working.parse(t.obj("working")), scope: t.text("scope")?.nonEmpty)
         }
+    }
+
+    /// The scopes whose builds `status` lists, so a build of theirs it doesn't list is gone: its `scopes[]`, nil for
+    /// every scope's (`all`). A Mac from before 2026-12-23 lists only those of the `scope` asked about.
+    public static func covers(_ status: JSONObject?, scope: String?) -> Set<String>? {
+        if status.bool("all") == true { return nil }
+        if case .array? = status?["scopes"] { return Set(status.strings("scopes")) }
+        return scope.map { [$0] } ?? []
     }
 
     /// The targets the Mac builds now: those it says it works on, and those with a delivery still building.
@@ -542,11 +554,14 @@ public struct DeliveryList: Equatable, Sendable {
 
     public init(_ items: [Delivery] = []) { self.items = items }
 
-    /// What `test.status` lists for `scope`: the Mac's list stands, so a build removed or replaced there goes here
-    /// too. Other projects' builds stay.
-    public mutating func replaceScope(_ scope: String?, _ listed: [Delivery]) {
+    /// What `test.status` lists for the scopes it `covers` (`TestTarget.covers`; nil: every scope): the Mac's list
+    /// stands, so a build of theirs removed or replaced there goes here too. Other scopes' builds stay.
+    public mutating func replaceShown(covers: Set<String>?, _ listed: [Delivery]) {
         let ids = Set(listed.map(\.id))
-        items = listed + items.filter { !ids.contains($0.id) && !$0.scope.isEmpty && $0.scope != (scope ?? "") }
+        items = listed + items.filter { d in
+            guard let covers, !ids.contains(d.id), !d.scope.isEmpty else { return false }
+            return !covers.contains(d.scope)
+        }
     }
 
     public mutating func removed(_ id: String) { items.removeAll { $0.id == id } }
@@ -562,8 +577,8 @@ public struct DeliveryList: Equatable, Sendable {
         items.insert(d, at: min(max(index, 0), items.count))
     }
 
-    /// The builds of `scope` (and those that don't say).
-    public func of(scope: String?) -> [Delivery] { items.filter { $0.scope.isEmpty || $0.scope == (scope ?? "") } }
+    /// The builds of the scopes `visible` shows (`Scopes.visible`; nil: all), and those that don't say.
+    public func of(visible: Set<String>?) -> [Delivery] { items.filter { Scopes.shows(visible, $0.scope, unscoped: true) } }
 }
 
 fileprivate extension String {

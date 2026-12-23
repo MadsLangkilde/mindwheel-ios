@@ -42,5 +42,10 @@
 		<string>itms-beta</string>
 		<string>itms-services</string>
 	</array>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIImageName</key>
+		<string>LaunchLogo</string>
+	</dict>
 </dict>
 </plist>

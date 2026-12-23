@@ -100,10 +100,15 @@ public struct HelloInfo: Equatable, Sendable {
     public var youOwner: Bool
     /// The running MindWheel's version ("2026.12.18"); nil from older Macs and development builds.
     public var appVersion: String?
+    /// What its owner named this MindWheel ("Acme build server"); nil from a Mac before names, which goes by `name`.
+    public var title: String?
+
+    /// What to call this MindWheel: its `title`, else the computer's `name`.
+    public var shownName: String { title ?? name }
 
     public init(name: String, version: Int = 1, brain: String = "Claude", scope: String? = nil, scopes: [Scope] = [], sections: [String] = [],
                 instance: InstanceRef? = nil, launcherPort: Int? = nil, features: Set<String> = [], owner: PersonRef? = nil, youOwner: Bool = true,
-                appVersion: String? = nil) {
+                appVersion: String? = nil, title: String? = nil) {
         self.name = name
         self.version = version
         self.brain = brain
@@ -116,6 +121,7 @@ public struct HelloInfo: Equatable, Sendable {
         self.owner = owner
         self.youOwner = youOwner
         self.appVersion = appVersion
+        self.title = title
     }
 
     public func has(_ feature: String) -> Bool { features.contains(feature) }
@@ -129,7 +135,8 @@ public struct HelloInfo: Equatable, Sendable {
                   instance: InstanceRef.parse(o.obj("instance")),
                   launcherPort: o.obj("launcher").int("port").flatMap { (1...65535).contains($0) ? $0 : nil },
                   features: Set(o.strings("features")), owner: PersonRef.parse(o.obj("owner")),
-                  youOwner: o.obj("you").bool("owner") ?? true, appVersion: o.string("appVersion").flatMap { $0.isEmpty ? nil : $0 })
+                  youOwner: o.obj("you").bool("owner") ?? true, appVersion: o.string("appVersion").flatMap { $0.isEmpty ? nil : $0 },
+                  title: o.string("title").map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 })
     }
 }
 

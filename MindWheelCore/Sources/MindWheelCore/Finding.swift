@@ -17,9 +17,11 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
     public var joining: String?
     /// How it lets a phone pair, as it says when found (`open`: no code, `code`, `off`); not kept.
     public var pairing: String?
+    /// What its owner named it ("Anna's MindWheel"); nil from a Mac before names, which goes by `name`.
+    public var title: String?
 
     public init(id: String? = nil, name: String, owner: String = "", service: String? = nil, hosts: [String] = [], port: Int = 7878,
-                fingerprint: String, invite: String? = nil, joining: String? = nil, pairing: String? = nil) {
+                fingerprint: String, invite: String? = nil, joining: String? = nil, pairing: String? = nil, title: String? = nil) {
         self.id = id ?? MindWheelLink.idOf(fingerprint)
         self.name = name
         self.owner = owner
@@ -30,6 +32,16 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
         self.invite = invite
         self.joining = joining
         self.pairing = pairing
+        self.title = MindWheelLink.titleOf(title)
+    }
+
+    /// What to call it: the name its owner gave it, else the computer's.
+    public var shownName: String { title ?? name }
+
+    /// A name as its owner gave it, trimmed; nil when there is none.
+    public static func titleOf(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return nil }
+        return t
     }
 
     /// Its owner lets any phone pair without a code.
@@ -39,7 +51,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
 
     public var json: JSONObject {
         jsonOf(("id", id), ("name", name), ("owner", owner), ("service", service), ("hosts", hosts), ("port", port),
-               ("fingerprint", fingerprint), ("invite", invite))
+               ("fingerprint", fingerprint), ("invite", invite), ("title", title))
     }
 
     /// What was saved, updated with how it was just found.
@@ -52,6 +64,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
         m.invite = found.invite ?? invite
         m.joining = found.joining ?? joining
         m.pairing = found.pairing ?? pairing
+        m.title = found.title ?? title
         return m
     }
 
@@ -60,7 +73,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
     public static func from(_ o: JSONObject) -> MindWheelLink? {
         guard let fp = o.string("fingerprint"), fp.count >= 16 else { return nil }
         return MindWheelLink(id: o.string("id"), name: o.string("name") ?? "MindWheel", owner: o.string("owner") ?? "", service: o.string("service"),
-                            hosts: o.strings("hosts"), port: o.int("port") ?? 7878, fingerprint: fp, invite: o.string("invite"))
+                            hosts: o.strings("hosts"), port: o.int("port") ?? 7878, fingerprint: fp, invite: o.string("invite"), title: o.string("title"))
     }
 
     /// One entry of the Mac's `network.nearby` `mindwheels[]`.
@@ -70,10 +83,10 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
         guard !hosts.isEmpty else { return nil }
         let joining: String? = o.bool("takesOthers").map { $0 ? "on" : "off" }
         return MindWheelLink(name: o.string("name") ?? "MindWheel", owner: o.string("owner") ?? "", hosts: hosts, port: o.int("port") ?? 7878,
-                            fingerprint: fp, joining: joining)
+                            fingerprint: fp, joining: joining, title: o.string("title"))
     }
 
-    /// `mindwheel://join?v=1&hosts=…&port=…&fp=…&invite=…&name=…&owner=…`; nil when it isn't one.
+    /// `mindwheel://join?v=1&hosts=…&port=…&fp=…&invite=…&name=…&owner=…&title=…`; nil when it isn't one.
     public static func parseInvite(_ text: String) -> MindWheelLink? {
         guard let c = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               c.scheme?.lowercased() == "mindwheel", c.host?.lowercased() == "join" else { return nil }
@@ -84,7 +97,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
         guard !hosts.isEmpty else { return nil }
         func nonEmpty(_ s: String?) -> String? { s.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } }
         return MindWheelLink(name: nonEmpty(q["name"]) ?? "MindWheel", owner: q["owner"] ?? "", hosts: hosts,
-                            port: q["port"].flatMap { Int($0) } ?? 7878, fingerprint: fp, invite: nonEmpty(q["invite"]))
+                            port: q["port"].flatMap { Int($0) } ?? 7878, fingerprint: fp, invite: nonEmpty(q["invite"]), title: q["title"])
     }
 
     /// A MindWheel announced nearby, from its service name, TXT record and resolved address.
@@ -92,7 +105,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
         guard let fp = txt["fp"], fp.count >= 16 else { return nil }
         func nonEmpty(_ s: String?) -> String? { s.flatMap { $0.isEmpty ? nil : $0 } }
         return MindWheelLink(name: service, owner: txt["owner"] ?? "", service: service, hosts: host.map { [$0] } ?? [], port: port ?? 7878,
-                            fingerprint: fp, joining: nonEmpty(txt["joining"]), pairing: nonEmpty(txt["pair"]))
+                            fingerprint: fp, joining: nonEmpty(txt["joining"]), pairing: nonEmpty(txt["pair"]), title: txt["title"])
     }
 
     /// One entry per MindWheel however it was found: the first way's name, every address, what it said about joining.
@@ -105,6 +118,7 @@ public struct MindWheelLink: Equatable, Sendable, Hashable, Identifiable {
                 had.joining = had.joining ?? l.joining
                 if had.owner.isEmpty { had.owner = l.owner }
                 had.pairing = l.pairing ?? had.pairing
+                had.title = had.title ?? l.title
                 out[l.id] = had
             } else {
                 order.append(l.id)

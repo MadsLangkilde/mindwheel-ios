@@ -26,7 +26,7 @@ struct SessionMenu: View {
                 Section("Test") { testItems }
             }
             Button(role: incognito && !archived ? .destructive : nil) {
-                SessionArchive.shared.toggle(app, id: id, archive: !archived)
+                SessionArchive.shared.toggle(app, id: id, archive: !archived, incognito: incognito)
             } label: {
                 Label(archived ? "Unarchive" : incognito ? "Delete" : "Archive", icon: archived ? "tray.and.arrow.up" : incognito ? "trash" : "archivebox")
             }
@@ -99,7 +99,7 @@ struct SessionMenu: View {
         if t.whyNot != nil { navigate(.test); return }
         Task {
             do {
-                let o = try await app.runAction("test.deliver", jsonOf(("target", t.id), ("scope", testScope ?? session?.scope), ("session", id)))
+                let o = try await app.runAction("test.deliver", jsonOf(("target", t.id), ("scope", t.scope ?? testScope ?? session?.scope), ("session", id)))
                 if o.status == .failed { app.problem(o.speech.isEmpty ? "The build didn't start." : o.speech) }
                 app.bumpRefresh()
             } catch {
@@ -113,7 +113,7 @@ struct SessionMenu: View {
             do {
                 _ = try await app.call("session.stop", jsonOf(("id", id)))
             } catch {
-                app.problem(error)
+                if !SessionArchive.shared.goneIf(id, error) { app.problem(error) }
             }
         }
     }

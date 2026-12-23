@@ -31,6 +31,8 @@ public final class RemoteConnection {
     public private(set) var launch: LaunchState = .idle
     /// Restarting MindWheel on the active Mac from the phone, and how it went; see `restartMac`.
     public private(set) var restart: RestartState = .idle
+    /// Moves on each time a try to connect is over without getting in: the overlay's "Trying…" ends with it.
+    public private(set) var tries = 0
 
     /// Sent with `pair` and `hello` so the Mac sends this phone only what it can use.
     public var platform = "ios"
@@ -454,6 +456,7 @@ public final class RemoteConnection {
                 }
             }
             closeLink()
+            tries += 1
             if Task.isCancelled { return }
             if quick {
                 quick = false

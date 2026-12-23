@@ -191,9 +191,13 @@ struct Loading<T, Content: View>: View {
                     .overlay(alignment: .top) { if refreshing { Hairline() } }
                     .fadingEdges()
             } else if let failure {
-                List { ErrorRetry(message: failure) { Task { await reload() } } }
+                List {
+                    ListHeaderSection()
+                    ErrorRetry(message: failure) { Task { await reload() } }
+                }
             } else {
                 List {
+                    ListHeaderSection()
                     ForEach(0..<4, id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
                             SkeletonBar(width: 200, height: 12)
@@ -303,36 +307,27 @@ private struct ReloadOnEvents: ViewModifier {
     }
 }
 
-/// Messages for the user, in the layout under the top bar: never floating over the content.
-struct NoticeBar: View {
-    @Environment(AppModel.self) private var app
-    var go: (Route) -> Void
+private struct ListHeaderKey: EnvironmentKey {
+    static let defaultValue: AnyView? = nil
+}
+
+extension EnvironmentValues {
+    /// What a screen puts at the top of the list of the part it holds (Skills, Plugins and Tools' choice): the list
+    /// shows it as its first row, so it scrolls away with the rest instead of taking room for good.
+    var listHeader: AnyView? {
+        get { self[ListHeaderKey.self] }
+        set { self[ListHeaderKey.self] = newValue }
+    }
+}
+
+/// A list's first row: the `listHeader` of the screen around it, if it gives one.
+struct ListHeaderSection: View {
+    @Environment(\.listHeader) private var header
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let n = app.notice { bar(n) }
+        if let header {
+            Section { header }
         }
-        .animation(.default, value: app.notice)
-    }
-
-    private func bar(_ n: Notice) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(icon: n.error ? "exclamationmark.circle" : "info.circle")
-                .foregroundStyle(n.error ? Brand.error : Brand.accent)
-            Text(n.text).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-            if let a = n.action, let r = n.route {
-                Button(a) { app.dismissNotice(); go(r) }.buttonStyle(.borderless).fontWeight(.semibold)
-            }
-            Button { app.dismissNotice() } label: { Image(icon: "xmark") }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("Dismiss")
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 

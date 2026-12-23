@@ -26,7 +26,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         await MainActor.run {
-            if let r = NotificationRoute.route(info) { AppDelegate.model?.pendingRoute = r }
+            guard let model = AppDelegate.model else { return }
+            if let other = NotificationRoute.otherMindWheel(info, in: model.connection.pairings) {
+                model.switchMac(other.fingerprint)
+                if let s = info["scope"] as? String, !s.isEmpty { model.connection.setScope(s) }
+            } else if let s = NotificationRoute.scope(info, visible: model.visibleScopes) {
+                model.setScope(s)
+            }
+            if let r = NotificationRoute.route(info) { model.pendingRoute = r }
         }
     }
 }
@@ -66,9 +73,11 @@ extension AppModel {
         let c = UNMutableNotificationContent()
         c.title = title
         c.body = body
+        if connection.pairings.macs.count > 1, let mac = connection.active { c.subtitle = mac.shownName }
         c.sound = .default
         var info: [String: String] = ["route": route]
         if let id { info["id"] = id }
+        if let fp = connection.active?.fingerprint { info["mindwheel"] = MindWheelLink.idOf(fp) }
         c.userInfo = info
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }

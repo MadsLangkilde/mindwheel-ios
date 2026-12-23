@@ -5,6 +5,41 @@ final class NavigationTests: XCTestCase {
     private let meetings = PhoneTab.meetings.rawValue
     private let work = PhoneTab.work.rawValue
 
+    func testAGoneSessionLeavesEveryStackButTheScreenOnTop() {
+        let gone = Route.sessionChat(id: "gone", title: "G")
+        var n = NavState(mode: .plan)
+        n.select("section:backlog", root: .backlog)
+        n.go(gone)
+        n.go(.linkViewer(session: "gone", reply: 1))
+        n.select(meetings, root: .meetings)
+        n.go(gone)
+        n.go(.entry(id: "e"))
+        n.switchMode(.build)
+        n.go(.sessionChat(id: "kept", title: "K"))
+        n.go(gone)
+        n.dropSessions(["gone"])
+        XCTAssertEqual(n.top, gone)
+        XCTAssertEqual(n.place.path, [.sessionChat(id: "kept", title: "K"), gone])
+        XCTAssertEqual(n.path(meetings, in: .plan), [.entry(id: "e")])
+        XCTAssertEqual(n.path("section:backlog", in: .plan), [])
+        n.back()
+        n.dropSessions(["gone"])
+        XCTAssertEqual(n.top, .sessionChat(id: "kept", title: "K"))
+        let before = n
+        n.dropSessions([])
+        XCTAssertEqual(n, before)
+    }
+
+    func testAGoneSessionIsDroppedOnceTheUserIsOnAnotherTab() {
+        var n = NavState(mode: .plan)
+        n.select("section:backlog", root: .backlog)
+        n.go(.sessionChat(id: "gone", title: "G"))
+        n.select(meetings, root: .meetings)
+        n.dropSessions(["gone"])
+        n.select("section:backlog", root: .backlog)
+        XCTAssertEqual(n.top, .backlog)
+    }
+
     func testStartsOnHome() {
         XCTAssertEqual(NavState(mode: .plan).top, .home)
         XCTAssertEqual(NavState(mode: .build).top, .home)

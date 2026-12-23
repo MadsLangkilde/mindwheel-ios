@@ -210,10 +210,8 @@ struct FactoryBoardView: View {
                 if app.quickWork {
                     Button { navigate(.newTask(factory: b.id)) } label: { Label("Add tasks", icon: "plus") }
                 }
-                Button { navigate(.newSession(space: "build", factory: b.id, factoryName: b.name)) } label: {
-                    Label("Ask about it", icon: "bubble.left.and.text.bubble.right")
-                }
             }
+            .modifier(FactoryApprovalsLine(factory: b.id, name: b.name))
         }
     }
 
@@ -495,9 +493,10 @@ private struct BoardCard: View {
                         Text(line).font(.footnote).foregroundStyle(needs ? Brand.attention : .secondary).lineLimit(3).multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    let chips = c.queued || !(c.landing == nil && !c.unassigned && !c.continues && c.strategy == nil && c.helpers == 0)
+                    let chips = c.queued || c.starting || !(c.landing == nil && !c.unassigned && !c.continues && c.strategy == nil && c.helpers == 0)
                     if chips {
                         FlowLayout {
+                            if c.starting { Chip(text: "Starting", color: Brand.done, systemImage: "arrow.right.circle.fill") }
                             if c.queued { Chip(text: "Queued", color: Brand.accent, systemImage: "arrow.up.to.line") }
                             if let l = c.landing { LandingChip(landing: l) }
                             if c.unassigned { Chip(text: "Unassigned") }
@@ -512,7 +511,7 @@ private struct BoardCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("#\(c.workItem) \(c.title)" + (needs ? ", needs you" : "") + (c.queued ? ", queued" : ""))
+            .accessibilityLabel("#\(c.workItem) \(c.title)" + (needs ? ", needs you" : "") + (c.starting ? ", starting" : "") + (c.queued ? ", queued" : ""))
             if let w = c.waits, FactoryReview.answerable(w, features: review.features), !hidden.hides(card: c) {
                 ReviewButtons(waits: w, pending: review.pending[c.workItem], compact: true) { await review.run(c, $0, $1) }
             }
@@ -661,6 +660,7 @@ struct FactoryItemView: View {
             Text(verbatim: "#\(c.workItem) \(c.title)").font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             FlowLayout {
                 if let lane { StatusChip(text: lane.title, status: laneStatus(lane.id)) }
+                if c.starting { Chip(text: "Starting", color: Brand.done, systemImage: "arrow.right.circle.fill") }
                 if c.queued { Chip(text: "Queued", color: Brand.accent, systemImage: "arrow.up.to.line") }
                 if let l = c.landing { LandingChip(landing: l) }
                 if c.bug { Chip(text: "Bug") }

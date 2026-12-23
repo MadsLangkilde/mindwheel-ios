@@ -18,7 +18,8 @@ struct ConnectionView: View {
                     let active = app.connection.pairings.isActive(m)
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(m.macName).font(.body.weight(.medium))
+                            Text(m.shownName).font(.body.weight(.medium))
+                            if let who = MacChoice.whoLine(m) { Text(who).font(.caption).foregroundStyle(.secondary) }
                             Text(active ? status : "Paired").font(.caption).foregroundStyle(active && app.connection.state.isConnected ? Brand.done : .secondary)
                             if active, case let .connected(_, host, hello) = app.connection.state {
                                 Text("\(host) · MindWheel \(hello.appVersion ?? String(hello.version)) · \(hello.brain)").font(.caption2).foregroundStyle(.secondary)

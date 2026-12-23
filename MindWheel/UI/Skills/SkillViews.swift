@@ -24,27 +24,32 @@ struct SkillsToolsView: View {
         return t == "plugins" && noPlugins != nil ? "skills" : t
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                FlowLayout {
-                    ChoicePill("Skills", selected: shownTab == "skills") { picked = "skills" }
-                    if noPlugins == nil { ChoicePill("Plugins", selected: shownTab == "plugins") { picked = "plugins" } }
-                    ChoicePill("Tools", selected: shownTab == "tools") { picked = "tools" }
-                }
-                if let noPlugins {
-                    Text(noPlugins).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+    /// Skills | Plugins | Tools, as the first row of the part's list: it scrolls away with it.
+    private var choice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            FlowLayout {
+                ChoicePill("Skills", selected: shownTab == "skills") { picked = "skills" }
+                if noPlugins == nil { ChoicePill("Plugins", selected: shownTab == "plugins") { picked = "plugins" } }
+                ChoicePill("Tools", selected: shownTab == "tools") { picked = "tools" }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            if let noPlugins {
+                Text(noPlugins).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+    }
+
+    var body: some View {
+        Group {
             switch shownTab {
             case "plugins": PluginsPart(version: version) { noPlugins = $0 }
             case "tools": ToolsPart(version: version)
             default: SkillsPart(version: version)
             }
         }
+        .environment(\.listHeader, AnyView(choice))
         .frame(maxHeight: .infinity, alignment: .top)
         .navigationTitle("Skills and tools")
         .navigationBarTitleDisplayMode(.inline)
@@ -65,6 +70,7 @@ private struct SkillsPart: View {
         } content: { skills, _ in
             let groups = SkillGroups.of(skills)
             List {
+                ListHeaderSection()
                 Section {
                     Text("Type / in a session's message box to use one.").font(.footnote).foregroundStyle(.secondary)
                     ButtonRow {
@@ -125,6 +131,7 @@ private struct PluginsPart: View {
             try await load()
         } content: { loaded, _ in
             List {
+                ListHeaderSection()
                 Section {
                     Text("New plugins work in sessions started after they're installed.").font(.footnote).foregroundStyle(.secondary)
                 }
@@ -244,6 +251,7 @@ private struct ToolsPart: View {
             McpServers.parse(try await app.call("mcp.list"))
         } content: { servers, _ in
             List {
+                ListHeaderSection()
                 Section {
                     Text("Tools are MCP servers the AI can call.").font(.footnote).foregroundStyle(.secondary)
                     ButtonRow {

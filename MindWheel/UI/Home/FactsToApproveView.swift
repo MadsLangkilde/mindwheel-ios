@@ -8,8 +8,8 @@ struct FactsToApproveView: View {
     @State private var decided: Set<String> = []
 
     var body: some View {
-        Loading {
-            try await PendingFacts.load { m, p in try await app.call(m, p) }
+        Loading(key: app.currentScope ?? "") {
+            try await app.pendingFacts()
         } content: { pending, _ in
             if !pending.supported {
                 EntriesView(section: "facts", proposed: true)

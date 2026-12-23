@@ -15,8 +15,21 @@ public struct StoredPairing: Equatable, Sendable, Identifiable {
     public var launcherPort: Int?
     /// When the phone last connected to it (seconds since 1970), for "Which MindWheel?".
     public var lastUsed: Double?
+    /// What its owner named this MindWheel and who that is, as the last `hello` said (nil from older Macs).
+    public var title: String?
+    public var owner: String?
+    /// The instance open on the Mac at the last `hello`, and the phone's scope in each of its other instances, so
+    /// switching back finds it again.
+    public var instance: String?
+    public var instanceScopes: [String: String] = [:]
 
     public var id: String { fingerprint }
+
+    /// What to call it: the name its owner gave it, else the computer's.
+    public var shownName: String {
+        guard let title, !title.trimmingCharacters(in: .whitespaces).isEmpty else { return macName }
+        return title
+    }
 
     public init(macName: String, hosts: [String], port: Int, fingerprint: String, token: String, lastHost: String? = nil, scope: String? = nil,
                 launcherPort: Int? = nil) {
@@ -30,15 +43,25 @@ public struct StoredPairing: Equatable, Sendable, Identifiable {
         self.launcherPort = launcherPort
     }
 
-    /// What a `hello` from this Mac at `host` changes: where it answered, its `name`, its launcher, and the phone's
-    /// scope, forgotten when the Mac no longer has it (another instance opened there, or the scope was deleted).
+    /// What a `hello` from this Mac at `host` changes: where it answered, its `name`, `title` and owner, its launcher,
+    /// and the phone's scope: when another instance opened there, the one the phone had in it before; forgotten when
+    /// the Mac no longer has it.
     public func afterHello(host: String, name: String?, info: HelloInfo, now: Date = Date()) -> StoredPairing {
         var p = self
         p.lastHost = host
         p.lastUsed = now.timeIntervalSince1970
         if let n = name, !n.trimmingCharacters(in: .whitespaces).isEmpty { p.macName = n }
         p.launcherPort = info.launcherPort
-        if let s = scope, !info.scopes.isEmpty, !info.scopes.contains(where: { $0.id == s }) { p.scope = nil }
+        if let t = info.title { p.title = t }
+        if let o = info.owner?.name.trimmingCharacters(in: .whitespaces), !o.isEmpty { p.owner = o }
+        if let now = info.instance?.id {
+            if let before = instance, before != now {
+                if let s = scope { p.instanceScopes[before] = s }
+                p.scope = instanceScopes[now]
+            }
+            p.instance = now
+        }
+        if let s = p.scope, !info.scopes.isEmpty, !info.scopes.contains(where: { $0.id == s }) { p.scope = nil }
         return p
     }
 
@@ -51,8 +74,11 @@ public struct StoredPairing: Equatable, Sendable, Identifiable {
     public func isMac(_ fp: String) -> Bool { fingerprint.caseInsensitiveCompare(fp) == .orderedSame }
 
     public var json: JSONObject {
-        jsonOf(("name", macName), ("hosts", hosts), ("port", port), ("fingerprint", fingerprint), ("token", token),
-               ("lastHost", lastHost), ("scope", scope), ("launcherPort", launcherPort), ("lastUsed", lastUsed))
+        var scopes = JSONObject()
+        for (k, v) in instanceScopes.sorted(by: { $0.key < $1.key }) { scopes[k] = .string(v) }
+        return jsonOf(("name", macName), ("hosts", hosts), ("port", port), ("fingerprint", fingerprint), ("token", token),
+                      ("lastHost", lastHost), ("scope", scope), ("launcherPort", launcherPort), ("lastUsed", lastUsed),
+                      ("title", title), ("owner", owner), ("instance", instance), ("instanceScopes", instanceScopes.isEmpty ? nil : scopes))
     }
 
     public static func from(_ o: JSONObject) -> StoredPairing? {
@@ -63,6 +89,12 @@ public struct StoredPairing: Equatable, Sendable, Identifiable {
                               lastHost: o.string("lastHost"), scope: o.string("scope"),
                               launcherPort: o.int("launcherPort").flatMap { (1...65535).contains($0) ? $0 : nil })
         p.lastUsed = o.double("lastUsed")
+        p.title = o.string("title").flatMap { $0.isEmpty ? nil : $0 }
+        p.owner = o.string("owner").flatMap { $0.isEmpty ? nil : $0 }
+        p.instance = o.string("instance")
+        if let scopes = o.obj("instanceScopes") {
+            for (k, v) in scopes { if let s = v.stringValue { p.instanceScopes[k] = s } }
+        }
         return p
     }
 }
@@ -249,4 +281,24 @@ public final class MemoryPlainStore: PlainStore {
     public init() {}
     public func string(_ name: String) -> String? { items[name] }
     public func set(_ name: String, _ value: String?) { items[name] = value }
+}
+
+/// Which MindWheel, and which of its instances, a request is for: `<fingerprint>/<instance>`. One made for one that
+/// would go to another (the phone switched while it waited) fails instead.
+public enum ServerTag {
+    public static func of(_ p: StoredPairing?) -> String? {
+        p.map { "\($0.fingerprint.lowercased())/\($0.instance ?? "")" }
+    }
+
+    /// Whether `now` is the server `target` was made for. An instance not known yet (before the first `hello`)
+    /// matches any of that Mac's.
+    public static func same(_ target: String, _ now: String?) -> Bool {
+        guard let now else { return false }
+        let t = target.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let n = now.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let instance = t.count > 1 ? t[1] : ""
+        return t[0] == n[0] && (instance.isEmpty || instance == (n.count > 1 ? n[1] : ""))
+    }
+
+    public static let switchedCode = "switched"
 }

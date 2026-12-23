@@ -67,7 +67,7 @@ struct TestView: View {
     private func content(_ status: JSONObject, reload: @escaping () async -> Void, locked: Bool) -> some View {
         let checking = status.bool("checking") == true
         let buildable = TestTarget.list(status).filter { TestTarget.forIPhone($0.type) }
-        let here = builds.deliveries(scope: scope)
+        let here = builds.deliveries(visible: app.visibleScopes)
         let latest = Dictionary(uniqueKeysWithValues: buildable.map { ($0.id, BuildProgress.latest($0.id, here)) })
         let problem: [String: BuildProblem] = Dictionary(uniqueKeysWithValues: buildable.compactMap { t in
             builds.problems[t.id].flatMap { $0.appliesTo(latest[t.id] ?? nil) ? (t.id, $0) : nil }
@@ -81,13 +81,15 @@ struct TestView: View {
         })
         let grouped = Set(older.values.flatMap { $0.map(\.id) })
         let earlier = here.filter { !shown.contains($0.id) && !grouped.contains($0.id) }
+        let previous = OlderBuilds.previous(targets: buildable.map(\.id), older: older, earlier: earlier)
+        let sourcesKnown = sources != nil || sourcesError != nil
         let picked = builds.buildFrom.of(scope)
         let polling = !builds.starting.isEmpty || here.contains { $0.isBuilding || $0.fix?.underway == true } || buildable.contains { $0.working != nil }
         let rawTargets = status.objects("targets").filter { TestTarget.forIPhone($0.string("type")) }
         let findings = status.obj("compatibility").objects("findings")
         List {
             WorkHeaderSections()
-            Section("Build and install on this phone") {
+            Section("Test a new version") {
                 if checking {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Checking what \(mac) can build…")
@@ -102,6 +104,8 @@ struct TestView: View {
                             .disabled(detecting)
                     }
                     .padding(.vertical, 4)
+                } else if !sourcesKnown {
+                    TestLookingUp(mac: mac)
                 } else {
                     if locked { WaitingForSources(spinner: showWait, cached: sources != nil) }
                     BuildFromPicker(sources: sources, loading: sourcesLoading, error: sourcesError, picked: picked) {
@@ -112,25 +116,26 @@ struct TestView: View {
                     .disabled(locked)
                 }
             }
-            ForEach(buildable) { t in
-                Section {
-                    TargetBuildCard(
-                        target: t, latest: onCard[t.id], asking: builds.starting.contains(t.id), problem: problem[t.id]?.message,
-                        from: onCard[t.id].flatMap(fromLabel), checking: checking, stopping: stopping.contains(t.id),
-                        repair: repair?.from == t.id ? repair : nil, locked: locked,
-                        buildsLine: BuildTargetLine.text(target: t.title, picked: picked, sources: sources),
-                        onBuild: { builds.request(app, target: t, scope: scope, session: TestSources.sessionToBuild(builds.buildFrom.of(scope), sources)) },
-                        onStop: { stop(t, reload) }, onRepair: { fixTesting(from: t.id, reload) }, onChanged: { Task { await reload() } })
-                    if let o = older[t.id], !o.isEmpty { OlderBuildsGroup(builds: o, from: fromLabel) }
+            if sourcesKnown {
+                ForEach(buildable) { t in
+                    Section {
+                        TargetBuildCard(
+                            target: t, latest: onCard[t.id], asking: builds.starting.contains(t.id), problem: problem[t.id]?.message,
+                            from: onCard[t.id].flatMap(fromLabel), checking: checking, stopping: stopping.contains(t.id),
+                            repair: repair?.from == t.id ? repair : nil, locked: locked,
+                            buildsLine: BuildTargetLine.text(target: t.title, picked: picked, sources: sources),
+                            onBuild: { builds.request(app, target: t, scope: scope, session: TestSources.sessionToBuild(builds.buildFrom.of(scope), sources)) },
+                            onStop: { stop(t, reload) }, onRepair: { fixTesting(from: t.id, reload) }, onChanged: { Task { await reload() } })
+                    }
+                }
+                if !checking && buildable.contains(where: { $0.whyNot != nil }) {
+                    Section {
+                        Button(rechecking ? "Checking \(mac) again…" : "Check \(mac) again") { checkAgain(reload) }.disabled(rechecking)
+                    }
                 }
             }
-            if !checking && buildable.contains(where: { $0.whyNot != nil }) {
-                Section {
-                    Button(rechecking ? "Checking \(mac) again…" : "Check \(mac) again") { checkAgain(reload) }.disabled(rechecking)
-                }
-            }
-            if !earlier.isEmpty {
-                Section { OlderBuildsGroup(builds: earlier, from: fromLabel) }
+            if !previous.isEmpty {
+                Section { PreviousBuildsGroup(builds: previous, from: fromLabel) }
             }
             if !rawTargets.isEmpty || !findings.isEmpty {
                 Section {
@@ -222,7 +227,7 @@ struct TestView: View {
         stopping.insert(t.id)
         Task {
             do {
-                let o = try await app.runAction("test.stop", jsonOf(("target", t.id), ("scope", scope)))
+                let o = try await app.runAction("test.stop", jsonOf(("target", t.id), ("scope", t.scope ?? scope)))
                 if o.isMissingAction("test.stop") {
                     app.problem("Update MindWheel on \(mac) to stop a build from the phone.")
                 } else if o.status == .failed {
@@ -573,13 +578,13 @@ private struct RemoveBuildButton: View {
     }
 }
 
-/// A target's older builds, folded by default: each with Delete, and Delete older builds for all of them that
-/// aren't building.
-private struct OlderBuildsGroup: View {
+/// Previous builds, to install again: every target's older builds, then those of targets it no longer offers. Open
+/// until folded: each with Delete, and Delete these builds for all of them that aren't building.
+private struct PreviousBuildsGroup: View {
     @Environment(AppModel.self) private var app
     let builds: [Delivery]
     let from: (Delivery) -> String?
-    @State private var open = false
+    @State private var open = true
     @State private var asking = false
 
     var body: some View {
@@ -587,9 +592,9 @@ private struct OlderBuildsGroup: View {
         DisclosureGroup(isExpanded: $open) {
             ForEach(builds) { d in EarlierBuildRow(delivery: d, from: from(d)) }
             if !deletable.isEmpty {
-                Button("Delete older builds", role: .destructive) { asking = true }
+                Button(deletable.count == builds.count ? "Delete these builds" : "Delete these builds (not those building)", role: .destructive) { asking = true }
                     .buttonStyle(.bordered)
-                    .confirmationDialog(deletable.count == 1 ? "Delete 1 older build?" : "Delete \(deletable.count) older builds?",
+                    .confirmationDialog(deletable.count == 1 ? "Delete 1 build?" : "Delete \(deletable.count) builds?",
                                         isPresented: $asking, titleVisibility: .visible) {
                         Button("Delete", role: .destructive) { Task { await TestBuilds.shared.remove(app, all: deletable) } }
                     } message: {
@@ -597,8 +602,28 @@ private struct OlderBuildsGroup: View {
                     }
             }
         } label: {
-            Text(OlderBuilds.title(builds.count)).font(.subheadline.weight(.medium))
+            Text(OlderBuilds.title(builds.count)).font(.headline).accessibilityAddTraits(.isHeader)
         }
+    }
+}
+
+/// Until the Mac has said what it can build from: nothing to build with yet, and why.
+private struct TestLookingUp: View {
+    let mac: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ProgressView()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Looking up the branches and sessions you can build…")
+                Text("\(mac) checks what it can build and which sessions have a version of their own. Building waits until it knows.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
     }
 }
 
